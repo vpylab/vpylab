@@ -1546,32 +1546,50 @@ class helix(_GObject):
 
 # === 새 프리미티브: label (3D 텍스트 라벨) ===
 class label(_Pickable, _JsUndefined):
-    """3D 위치에 텍스트 라벨을 표시 — 항상 카메라를 향함(Sprite)"""
+    """화면에 늘 똑바로 보이는 글자 상자 (GlowScript label과 같은 기본값).
+    pos가 가리키는 곳에서 xoffset·yoffset(픽셀, 위쪽이 +)만큼 떨어진 곳에 상자를 두고 선(line)으로 잇는다.
+    기본: height 15px, box=True, border 5px, 배경은 캔버스 배경색에 opacity 0.66, 글자색은 배경이 밝으면 검정·어두우면 흰색."""
+
+    # 이름: (기본값, 화면에 보낼 때 바꾸는 함수)
+    _OPTIONS = {
+        'height': (15, float), 'box': (True, bool), 'border': (5, float), 'line': (True, bool),
+        'linewidth': (1, float), 'font': ('sans', str), 'align': (None, lambda v: None if v is None else str(v)),
+        'xoffset': (0, float), 'yoffset': (0, float), 'space': (0, float), 'opacity': (0.66, float),
+        'pixel_pos': (False, bool),
+    }
+    _VECTOR_OPTIONS = ('color', 'background', 'linecolor')
+
     def __init__(self, **kwargs):
-        self._id = _new_id(kwargs.get('canvas'))
+        object.__setattr__(self, '_id', _new_id(kwargs.get('canvas')))
         _track_scene_object(self)
         self._pos = kwargs.get('pos', vector(0, 0, 0))
         self._text = kwargs.get('text', '')
-        self._color = kwargs.get('color', color.white)
-        self._height = kwargs.get('height', 16)  # 폰트 높이(픽셀)
         self._visible = kwargs.get('visible', True)
-        self._opacity = kwargs.get('opacity', 1.0)
-        self._background = kwargs.get('background', None)
-        self._border = kwargs.get('border', 0)
-
+        for name, (default, _) in self._OPTIONS.items():
+            setattr(self, '_' + name, kwargs.get(name, default))
+        for name in self._VECTOR_OPTIONS:
+            setattr(self, '_' + name, _coerce_vector(kwargs.get(name), None))
+        if self._pixel_pos:
+            _notice_once('label_pixel_pos', 'label(pixel_pos=True)는 아직 3D 위치(pos)로 그립니다.')
         _add_command({
             "action": "create",
             "id": self._id,
             "type": "label",
+            "glow": True,
             "pos": self._pos.to_list(),
-            "color": self._color.to_list(),
             "text": str(self._text),
-            "height": float(self._height),
             "visible": self._visible,
-            "opacity": float(self._opacity),
-            "background": self._background.to_list() if isinstance(self._background, vector) else None,
-            "border": float(self._border),
+            **self._option_values(),
         })
+        _keep_extra_attributes(self, kwargs, handled=('pos', 'text', 'visible', 'canvas', *self._OPTIONS, *self._VECTOR_OPTIONS))
+
+    def _option_values(self):
+        values = {name: cast(getattr(self, '_' + name)) for name, (_, cast) in self._OPTIONS.items()
+                  if getattr(self, '_' + name) is not None or name == 'align'}
+        for name in self._VECTOR_OPTIONS:
+            value = getattr(self, '_' + name)
+            values[name] = value.to_list() if isinstance(value, vector) else None
+        return values
 
     @property
     def pos(self):
@@ -1592,15 +1610,6 @@ class label(_Pickable, _JsUndefined):
         _add_command({"action": "update", "id": self._id, "text": self._text})
 
     @property
-    def color(self):
-        return self._color
-
-    @color.setter
-    def color(self, value):
-        self._color = value
-        _add_command({"action": "update", "id": self._id, "color": value.to_list()})
-
-    @property
     def visible(self):
         return self._visible
 
@@ -1609,26 +1618,49 @@ class label(_Pickable, _JsUndefined):
         self._visible = value
         _add_command({"action": "update", "id": self._id, "visible": value})
 
-    @property
-    def opacity(self):
-        return self._opacity
+    def _option_property(name, cast):
+        def getter(self):
+            return getattr(self, '_' + name)
 
-    @opacity.setter
-    def opacity(self, value):
-        self._opacity = float(value)
-        _add_command({"action": "update", "id": self._id, "opacity": self._opacity})
+        def setter(self, value):
+            setattr(self, '_' + name, value)
+            _add_command({"action": "update", "id": self._id, name: None if value is None else cast(value)})
+        return property(getter, setter)
+
+    def _vector_property(name):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            value = _coerce_vector(value, None)
+            setattr(self, '_' + name, value)
+            _add_command({"action": "update", "id": self._id, name: value.to_list() if isinstance(value, vector) else None})
+        return property(getter, setter)
+
+    height = _option_property('height', float)
+    box = _option_property('box', bool)
+    border = _option_property('border', float)
+    line = _option_property('line', bool)
+    linewidth = _option_property('linewidth', float)
+    font = _option_property('font', str)
+    align = _option_property('align', str)
+    xoffset = _option_property('xoffset', float)
+    yoffset = _option_property('yoffset', float)
+    space = _option_property('space', float)
+    opacity = _option_property('opacity', float)
+    pixel_pos = _option_property('pixel_pos', bool)
+    color = _vector_property('color')
+    background = _vector_property('background')
+    linecolor = _vector_property('linecolor')
+    del _option_property, _vector_property
 
     def clone(self, **kwargs):
-        args = {
-            'pos': self._pos.clone(),
-            'text': self._text,
-            'color': self._color.clone() if isinstance(self._color, vector) else self._color,
-            'height': self._height,
-            'visible': self._visible,
-            'opacity': self._opacity,
-            'background': self._background.clone() if isinstance(self._background, vector) else self._background,
-            'border': self._border,
-        }
+        args = {'pos': self._pos.clone(), 'text': self._text, 'visible': self._visible}
+        for name in self._OPTIONS:
+            args[name] = getattr(self, '_' + name)
+        for name in self._VECTOR_OPTIONS:
+            value = getattr(self, '_' + name)
+            args[name] = value.clone() if isinstance(value, vector) else value
         args.update(kwargs)
         return label(**args)
 

@@ -347,61 +347,179 @@ function sizeLabelForRenderer(renderer, _scene, camera) {
   if (!(viewport.y > 0) || !(projectionY > 0)) return;
   const pixelsToWorld = 2 / (viewport.y * projectionY);
   this.scale.set(data.labelPixelWidth * pixelsToWorld, data.labelPixelHeight * pixelsToWorld, 1);
+  if (data.labelSpec?.pixel_pos && Array.isArray(data.pixelPos) && viewport.x > 0) {
+    // GlowScript label(pixel_pos=True): pos는 캔버스 왼쪽 아래에서 잰 픽셀 위치다
+    const point = new THREE.Vector3(2 * data.pixelPos[0] / viewport.x - 1, 2 * data.pixelPos[1] / viewport.y - 1, 0.5).unproject(camera);
+    if (this.parent?.worldToLocal) this.parent.worldToLocal(point);
+    this.position.copy(point);
+  }
   // onBeforeRender는 씬의 행렬 갱신 뒤 호출되므로 변경한 scale을 즉시 반영한다.
   this.updateMatrixWorld();
 }
 
-/**
- * 라벨 스프라이트 생성 — 각 줄을 따로 측정·그려 줄바꿈과 빈 줄을 보존한다.
- */
-function createLabelSprite(cmd) {
-  const text = String(cmd.text ?? '');
-  const lines = text.split(/\r\n|\r|\n/);
-  const fontPx = Math.max(12, asNumber(cmd.height, 16));
-  const resolution = 2;
-  const padding = 4 * resolution;
-  const lineHeight = Math.ceil(fontPx * 1.3) * resolution;
-  const font = `${fontPx * resolution}px "DM Sans", "Noto Sans KR", sans-serif`;
+// createLabelSprite가 아래 LABEL_KEYS보다 먼저 정의되므로 같은 목록을 앞에 둔다
+const LABEL_KEYS_FOR_CREATE = ['text', 'height', 'color', 'background', 'border', 'opacity', 'box', 'line', 'linecolor', 'linewidth',
+  'font', 'align', 'xoffset', 'yoffset', 'space', 'pixel_pos'];
 
-  // 측정용 캔버스
-  const measureCanvas = document.createElement('canvas');
-  const measureCtx = measureCanvas.getContext('2d');
-  measureCtx.font = font;
-  let widestLine = 0;
-  for (const line of lines) {
-    widestLine = Math.max(widestLine, measureCtx.measureText(line || ' ').width);
+/** 라벨 글꼴: GlowScript처럼 'sans' → Arial, 'serif' → Georgia. 한글 글꼴을 뒤에 붙여 한글도 그린다. */
+function labelFontFamily(font) {
+  const name = String(font || 'sans');
+  if (name === 'sans') return 'Arial, "Noto Sans KR", sans-serif';
+  if (name === 'serif') return 'Georgia, "Noto Serif KR", serif';
+  if (name === 'monospace') return '"JetBrains Mono", monospace';
+  return `"${name.replace(/"/g, '')}", "Noto Sans KR", sans-serif`;
+}
+
+function cssColor(rgb, alpha = 1) {
+  const [r, g, b] = rgb;
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${alpha})`;
+}
+
+/** 캔버스 배경색(THREE.Color 또는 없음)을 [r, g, b]로 */
+function sceneBackgroundRgb(scene) {
+  const bg = scene?.background;
+  return bg && typeof bg.r === 'number' ? [bg.r, bg.g, bg.b] : [0, 0, 0];
+}
+
+/**
+ * GlowScript label (lib/glow/primitives.js label.__update)과 같은 배치로 그린다.
+ * pos가 가리키는 점을 기준으로 xoffset·yoffset(화면 픽셀, 위쪽이 +)만큼 떨어진 곳에 상자를 두고 선으로 잇는다.
+ * 상자(box)·테두리 간격(border)·배경(background, 기본: 캔버스 배경)·배경 불투명도(opacity, 기본 0.66)·
+ * 선(line, linecolor, linewidth, space)·글꼴(font)·정렬(align)·글자 높이(height, 기본 15px)를 따른다.
+ * 글자색을 주지 않으면 밝은 배경에서는 검정, 어두운 배경에서는 흰색이다.
+ */
+function drawGlowLabel(spec, sceneRgb, resolution) {
+  const text = String(spec.text ?? '');
+  const lines = text.split(/\r\n|\r|\n/);
+  const h = Math.max(1, asNumber(spec.height, 15));
+  const border = asNumber(spec.border, 5);
+  const xoffset = asNumber(spec.xoffset, 0);
+  const yoffset = asNumber(spec.yoffset, 0);
+  const align = spec.align || 'center';
+  const bgRgb = Array.isArray(spec.background) ? spec.background : sceneRgb;
+  const luminance = 0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2];
+  const textRgb = Array.isArray(spec.color) ? spec.color : (luminance > 0.5 ? [0, 0, 0] : [1, 1, 1]);
+  const lineRgb = Array.isArray(spec.linecolor) ? spec.linecolor : textRgb;
+  const linewidth = Math.max(0, asNumber(spec.linewidth, 1));
+  const font = `${h}px ${labelFontFamily(spec.font)}`;
+
+  const measure = document.createElement('canvas').getContext('2d');
+  measure.font = font;
+  const width = Math.max(1, ...lines.map((line) => measure.measureText(line || ' ').width));
+  const dh = 1.3 * h;
+  const height = h + (lines.length - 1) * dh;
+  const upperchar = 0.4 * h;
+
+  // GlowScript 좌표(화면 픽셀, 아래쪽이 +y)에서 pos를 (0, 0)으로 두고 배치한다
+  let xbase;
+  let ybase;
+  if (xoffset || yoffset) {
+    if (Math.abs(yoffset) > Math.abs(xoffset)) {
+      xbase = xoffset - width / 2;
+      ybase = yoffset > 0 ? -yoffset - height - border + upperchar : -yoffset + border + upperchar;
+    } else {
+      ybase = -yoffset - height / 2 + upperchar;
+      xbase = xoffset > 0 ? xoffset + border : xoffset - width - border;
+    }
+  } else {
+    ybase = 0;
+    xbase = align === 'right' ? -width : align === 'left' ? 0 : -width / 2;
   }
-  const textWidth = Math.ceil(widestLine) + padding * 2;
-  const textHeight = lineHeight * lines.length + padding * 2;
+  const box = { x: xbase - border, y: ybase - upperchar - border, w: width + 2 * border, h: height + 2 * border };
+  const drawLine = (xoffset || yoffset) && spec.line !== false;
+  const margin = linewidth + 1;
+  const minX = Math.min(box.x, drawLine ? Math.min(0, xoffset) : box.x) - margin;
+  const minY = Math.min(box.y, drawLine ? Math.min(0, -yoffset) : box.y) - margin;
+  const maxX = Math.max(box.x + box.w, drawLine ? Math.max(0, xoffset) : box.x + box.w) + margin;
+  const maxY = Math.max(box.y + box.h, drawLine ? Math.max(0, -yoffset) : box.y + box.h) + margin;
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(textWidth, 32);
-  canvas.height = Math.max(textHeight, 32);
+  canvas.width = Math.max(2, Math.ceil((maxX - minX) * resolution));
+  canvas.height = Math.max(2, Math.ceil((maxY - minY) * resolution));
   const ctx = canvas.getContext('2d');
+  ctx.scale(resolution, resolution);
+  ctx.translate(-minX, -minY);
 
-  // 배경
-  if (cmd.background) {
-    const [r, g, b] = cmd.background;
-    ctx.fillStyle = `rgba(${Math.round(r*255)}, ${Math.round(g*255)}, ${Math.round(b*255)}, 0.85)`;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = cssColor(bgRgb, Math.min(1, Math.max(0, asNumber(spec.opacity, 0.66))));
+  ctx.fillRect(box.x, box.y, box.w, box.h);
+  ctx.lineWidth = linewidth;
+  ctx.strokeStyle = cssColor(lineRgb);
+  if (drawLine) {
+    const space = asNumber(spec.space, 0);
+    const length = Math.hypot(xoffset, yoffset) || 1;
+    ctx.beginPath();
+    ctx.moveTo(space > 0 ? (xoffset / length) * space : 0, space > 0 ? (-yoffset / length) * space : 0);
+    ctx.lineTo(xoffset, -yoffset);
+    ctx.stroke();
   }
+  if (spec.box !== false && linewidth > 0) ctx.strokeRect(box.x, box.y, box.w, box.h);
 
-  // 테두리
-  if (cmd.border > 0) {
-    ctx.strokeStyle = '#888';
-    ctx.lineWidth = cmd.border;
-    ctx.strokeRect(0, 0, canvas.width, canvas.height);
-  }
-
-  // 텍스트
-  const [r, g, b] = cmd.color || [1, 1, 1];
-  ctx.fillStyle = `rgb(${Math.round(r*255)}, ${Math.round(g*255)}, ${Math.round(b*255)})`;
   ctx.font = font;
   ctx.textBaseline = 'middle';
-  ctx.textAlign = 'center';
-  lines.forEach((line, index) => {
-    ctx.fillText(line, canvas.width / 2, padding + lineHeight * (index + 0.5));
-  });
+  ctx.fillStyle = cssColor(textRgb);
+  ctx.textAlign = align === 'right' ? 'right' : align === 'left' ? 'left' : 'center';
+  const textX = align === 'right' ? xbase + width : align === 'left' ? xbase : xbase + width / 2;
+  lines.forEach((line, index) => ctx.fillText(line, textX, ybase + index * dh));
+
+  return {
+    canvas,
+    // 스프라이트의 기준점(pos)이 캔버스 안에서 놓이는 곳 — Sprite.center는 왼쪽 아래가 (0, 0)
+    center: [(0 - minX) / (maxX - minX), 1 - (0 - minY) / (maxY - minY)],
+    pixelWidth: maxX - minX,
+    pixelHeight: maxY - minY,
+    textRgb,
+  };
+}
+
+/**
+ * 라벨 스프라이트 생성.
+ * glow가 참이면(파이썬 label) GlowScript와 같은 상자·배경·선을 그리고, 아니면(3D 글자의 2D 대체 등) 글자만 그린다.
+ */
+function createLabelSprite(cmd, scene) {
+  const resolution = 2;
+  let canvas;
+  let center = [0.5, 0.5];
+  let pixelWidth;
+  let pixelHeight;
+  const text = String(cmd.text ?? '');
+  // GlowScript 라벨은 준 높이 그대로, 글자만 그리는 대체 라벨은 읽을 수 있게 12px 이상
+  const fontPx = cmd.glow ? Math.max(1, asNumber(cmd.height, 15)) : Math.max(12, asNumber(cmd.height, 16));
+  if (cmd.glow) {
+    const drawn = drawGlowLabel(cmd, sceneBackgroundRgb(scene), resolution);
+    ({ canvas, center } = drawn);
+    pixelWidth = drawn.pixelWidth;
+    pixelHeight = drawn.pixelHeight;
+  } else {
+    const lines = text.split(/\r\n|\r|\n/);
+    const plainPx = fontPx;
+    const padding = 4 * resolution;
+    const lineHeight = Math.ceil(plainPx * 1.3) * resolution;
+    const font = `${plainPx * resolution}px "DM Sans", "Noto Sans KR", sans-serif`;
+    const measureCtx = document.createElement('canvas').getContext('2d');
+    measureCtx.font = font;
+    let widestLine = 0;
+    for (const line of lines) widestLine = Math.max(widestLine, measureCtx.measureText(line || ' ').width);
+    canvas = document.createElement('canvas');
+    canvas.width = Math.max(Math.ceil(widestLine) + padding * 2, 32);
+    canvas.height = Math.max(lineHeight * lines.length + padding * 2, 32);
+    const ctx = canvas.getContext('2d');
+    if (cmd.background) {
+      ctx.fillStyle = cssColor(cmd.background, 0.85);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    if (cmd.border > 0) {
+      ctx.strokeStyle = '#888';
+      ctx.lineWidth = cmd.border;
+      ctx.strokeRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.fillStyle = cssColor(cmd.color || [1, 1, 1]);
+    ctx.font = font;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    lines.forEach((line, index) => ctx.fillText(line, canvas.width / 2, padding + lineHeight * (index + 0.5)));
+    pixelWidth = canvas.width / resolution;
+    pixelHeight = canvas.height / resolution;
+  }
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.minFilter = THREE.LinearFilter;
@@ -411,49 +529,61 @@ function createLabelSprite(cmd) {
   const material = new THREE.SpriteMaterial({
     map: texture,
     transparent: true,
-    opacity: cmd.opacity ?? 1,
+    // GlowScript label의 opacity는 배경에만 적용된다(위에서 그렸다). 글자만 그리는 대체 라벨은 전체에 적용한다.
+    opacity: cmd.glow ? 1 : (cmd.opacity ?? 1),
     depthTest: false,
     depthWrite: false,
     sizeAttenuation: false,
   });
   const sprite = new THREE.Sprite(material);
+  if (sprite.center?.set) sprite.center.set(center[0], center[1]);
   sprite.userData = {
-    isLabel: true, text, fontPx, color: cmd.color || [1, 1, 1],
+    isLabel: true, text, fontPx, color: cmd.color || null,
+    labelSpec: { ...cmd },
+    pixelPos: cmd.pixel_pos && Array.isArray(cmd.pos) ? [...cmd.pos] : null,
     background: cmd.background, border: cmd.border,
-    labelPixelWidth: canvas.width / resolution,
-    labelPixelHeight: canvas.height / resolution,
+    labelPixelWidth: pixelWidth,
+    labelPixelHeight: pixelHeight,
     labelViewport: new THREE.Vector2(),
   };
+  sprite.userData.labelKey = JSON.stringify(LABEL_KEYS_FOR_CREATE.map((name) => cmd[name])) + (cmd.glow ? sceneBackgroundRgb(scene).join(',') : '');
   sprite.onBeforeRender = sizeLabelForRenderer;
   sprite.frustumCulled = false;
   return sprite;
 }
 
+const LABEL_KEYS = LABEL_KEYS_FOR_CREATE;
+
 /**
- * 라벨 스프라이트 텍스처를 갱신 (text/color 변경 시)
+ * 라벨 스프라이트 텍스처를 갱신 (글자·색·상자 등이 바뀔 때, 또는 캔버스 배경이 바뀌어 기본 색이 달라질 때)
  */
-function updateLabelSprite(sprite, cmd) {
-  const merged = {
-    text: cmd.text ?? sprite.userData.text,
-    height: Math.max(12, asNumber(cmd.height, sprite.userData.fontPx)),
-    color: cmd.color || sprite.userData.color,
-    background: cmd.background ?? sprite.userData.background,
-    border: cmd.border ?? sprite.userData.border,
-    opacity: cmd.opacity ?? (sprite.material?.opacity ?? 1),
-  };
-  const sameColor = merged.color.every((value, index) => value === sprite.userData.color[index]);
-  if (
-    String(merged.text) === sprite.userData.text && merged.height === sprite.userData.fontPx
-    && sameColor && merged.background === sprite.userData.background && merged.border === sprite.userData.border
-  ) return;
-  // 새 sprite를 만들어 texture/scale을 옮겨붙임
-  const fresh = createLabelSprite(merged);
-  // 기존 텍스처/재질 정리
+function updateLabelSprite(sprite, cmd, scene) {
+  const previous = sprite.userData.labelSpec || {};
+  const merged = { ...previous };
+  for (const key of LABEL_KEYS) if (cmd[key] !== undefined) merged[key] = cmd[key];
+  if (Array.isArray(sprite.userData.pixelPos)) merged.pos = sprite.userData.pixelPos;
+  // 같은 내용·같은 배경이면 텍스처를 다시 만들지 않는다 (rate 반복마다 같은 글자를 넣는 코드가 흔하다)
+  const background = sceneBackgroundRgb(scene).join(',');
+  const key = JSON.stringify(LABEL_KEYS.map((name) => merged[name])) + (merged.glow ? background : '');
+  if (key === sprite.userData.labelKey) return;
+  const fresh = createLabelSprite(merged, scene);
+  fresh.userData.labelKey = key;
   if (sprite.material?.map) sprite.material.map.dispose();
   if (sprite.material) sprite.material.dispose();
   sprite.material = fresh.material;
+  if (sprite.center?.copy && fresh.center) sprite.center.copy(fresh.center);
   sprite.scale.copy(fresh.scale);
   sprite.userData = { ...sprite.userData, ...fresh.userData };
+}
+
+/** 캔버스 배경이 바뀌면 배경·글자색을 정하지 않은 GlowScript 라벨을 다시 그린다. */
+function refreshDefaultLabels(scene) {
+  scene.traverse?.((child) => {
+    const spec = child.userData?.labelSpec;
+    if (child.isSprite && spec?.glow && (!Array.isArray(spec.background) || !Array.isArray(spec.color))) {
+      updateLabelSprite(child, {}, scene);
+    }
+  });
 }
 
 /**
@@ -603,7 +733,7 @@ function createObject(cmd, scene) {
     case 'label': {
       // 항상 카메라를 향하는 텍스트 스프라이트 (Canvas 텍스처)
       material.dispose();
-      const sprite = createLabelSprite(cmd);
+      const sprite = createLabelSprite(cmd, scene);
       mesh = sprite;
       break;
     }
@@ -939,6 +1069,7 @@ function updateMesh(cmd, scene) {
     mesh.material.userData.flowTime.value = cmd.flow_time;
   }
 
+  if (cmd.pos && Array.isArray(mesh.userData?.pixelPos)) mesh.userData.pixelPos = [...cmd.pos];
   if (cmd.pos) {
     mesh.position.set(cmd.pos[0], cmd.pos[1], cmd.pos[2]);
     registryUpdates.pos = cmd.pos;
@@ -955,7 +1086,8 @@ function updateMesh(cmd, scene) {
     registryUpdates.size = cmd.scale;
   }
 
-  if (cmd.color) {
+  const glowLabel = !!mesh.userData?.labelSpec?.glow;   // GlowScript 라벨은 아래 updateLabelSprite가 다시 그린다
+  if (cmd.color && !glowLabel) {
     const curveEntry = curveRegistry.get(cmd.id);
     if (mesh.isLight) {
       mesh.color = toThreeColor(cmd.color);
@@ -1006,7 +1138,7 @@ function updateMesh(cmd, scene) {
     registryUpdates.visible = cmd.visible;
   }
 
-  if (cmd.opacity !== undefined) {
+  if (cmd.opacity !== undefined && !glowLabel) {
     if (mesh.userData?.vpType === 'compound') {
       compoundAppearance.apply(mesh, { opacity: cmd.opacity });
     } else if (mesh.isGroup) {
@@ -1118,12 +1250,9 @@ function updateMesh(cmd, scene) {
   }
 
   // 라벨 텍스트/색상 갱신 — Sprite를 새 캔버스 텍스처로 교체
-  if (mesh.isSprite && (
-    cmd.text !== undefined || cmd.color !== undefined || cmd.height !== undefined
-    || cmd.background !== undefined || cmd.border !== undefined
-  )) {
+  if (mesh.isSprite && LABEL_KEYS.some((key) => cmd[key] !== undefined)) {
     if (cmd.text !== undefined) registryUpdates.text = cmd.text;
-    updateLabelSprite(mesh, cmd);
+    updateLabelSprite(mesh, cmd, scene);
   }
 
   if (cmd.thickness !== undefined) {
@@ -1339,6 +1468,7 @@ export function processBatch(commands, scene) {
       case 'scene':
         if (cmd.property === 'background' && cmd.value) {
           scene.background = toThreeColor(cmd.value);
+          refreshDefaultLabels(scene);
         } else if (cmd.property === 'range' && scene._cameraSystem) {
           scene._cameraSystem.setExplicitRange(Number(cmd.value));
         } else if (cmd.property === 'center' && scene._cameraSystem) {
