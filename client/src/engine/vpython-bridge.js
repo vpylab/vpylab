@@ -110,12 +110,116 @@ function fillColorAttribute(geometry, rgb) {
   attr.needsUpdate = true;
 }
 
+/**
+ * 굵기가 있는 선 — GlowScript의 curve(radius=r)·trail_radius처럼 점과 점 사이를 원기둥으로, 점마다 구로 잇는다.
+ * 점을 덧붙일 때마다 다시 만들 필요가 없도록 원기둥·구를 인스턴스로 그린다. entry: {line, positions, colors?, radius, radii?}
+ */
+const TUBE_CYLINDER = { geometry: null };
+function tubeGeometries() {
+  if (!TUBE_CYLINDER.geometry) {
+    TUBE_CYLINDER.geometry = new THREE.CylinderGeometry(1, 1, 1, 12, 1, true);
+    TUBE_CYLINDER.sphere = new THREE.SphereGeometry(1, 12, 8);
+  }
+  return TUBE_CYLINDER;
+}
+
+function tubeRadius(entry, index) {
+  const r = entry.radii?.[index];
+  return r > 0 ? r : asNumber(entry.radius, 0);
+}
+
+function wantsTube(entry) {
+  return entry.kind !== 'points' && (asNumber(entry.radius, 0) > 0 || (entry.radii || []).some((r) => r > 0));
+}
+
+function makeTubeMeshes(entry, capacity) {
+  const { geometry, sphere } = tubeGeometries();
+  const lineMaterial = entry.line.material;
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    transparent: (lineMaterial?.opacity ?? 1) < 1,
+    opacity: lineMaterial?.opacity ?? 1,
+    roughness: 0.4,
+  });
+  const segments = new THREE.InstancedMesh(geometry, material, Math.max(1, capacity));
+  const joints = new THREE.InstancedMesh(sphere, material, Math.max(1, capacity));
+  for (const part of [segments, joints]) {
+    part.frustumCulled = false;
+    part.count = 0;
+    part.userData.vpTubePart = true;
+  }
+  const group = new THREE.Group();
+  group.add(segments, joints);
+  group.userData.vpTrail = !!entry.line.userData?.vpTrail;
+  return { group, segments, joints, material, capacity };
+}
+
+function syncTube(entry) {
+  const line = entry.line;
+  if (!wantsTube(entry)) {
+    if (entry.tube) {
+      line.remove(entry.tube.group);
+      entry.tube.material.dispose();
+      entry.tube = null;
+    }
+    if (line.material) line.material.visible = true;
+    return;
+  }
+  const count = Math.floor(entry.positions.length / 3);
+  if (!entry.tube || entry.tube.capacity < count) {
+    if (entry.tube) {
+      line.remove(entry.tube.group);
+      entry.tube.material.dispose();
+    }
+    entry.tube = makeTubeMeshes(entry, Math.max(64, 2 ** Math.ceil(Math.log2(Math.max(1, count)))));
+    line.add(entry.tube.group);
+  }
+  if (line.material) line.material.visible = false;
+  const { segments, joints } = entry.tube;
+  const p = entry.positions;
+  const c = entry.colors;
+  const base = entry.baseColor || [1, 1, 1];
+  const color = new THREE.Color();
+  const matrix = new THREE.Matrix4();
+  const quaternion = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+  const colorAt = (i) => (c && c.length >= 3 * (i + 1) ? color.setRGB(c[3 * i], c[3 * i + 1], c[3 * i + 2]) : color.setRGB(...base));
+  for (let i = 0; i < count; i++) {
+    const r = tubeRadius(entry, i);
+    a.set(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
+    matrix.compose(a, quaternion.identity(), scale.set(r, r, r));
+    joints.setMatrixAt(i, matrix);
+    joints.setColorAt(i, colorAt(i));
+    if (i + 1 < count) {
+      b.set(p[3 * i + 3], p[3 * i + 4], p[3 * i + 5]);
+      dir.subVectors(b, a);
+      const length = dir.length();
+      const sr = (r + tubeRadius(entry, i + 1)) / 2;
+      quaternion.setFromUnitVectors(up, length > 0 ? dir.normalize() : up);
+      matrix.compose(a.clone().add(b).multiplyScalar(0.5), quaternion, scale.set(sr, length, sr));
+      segments.setMatrixAt(i, matrix);
+      segments.setColorAt(i, colorAt(i));
+    }
+  }
+  joints.count = count;
+  segments.count = Math.max(0, count - 1);
+  for (const part of [segments, joints]) {
+    part.instanceMatrix.needsUpdate = true;
+    if (part.instanceColor) part.instanceColor.needsUpdate = true;
+  }
+}
+
 /** curve/points의 위치·색 배열을 지오메트리에 다시 싣는다 */
 function refreshCurveGeometry(entry) {
   const geometry = entry.line.geometry;
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(entry.positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(entry.colors, 3));
   geometry.computeBoundingSphere();
+  syncTube(entry);
 }
 
 /** 경로 점들의 경계 상자 중심 — Python 쪽 extrusion.pos 기본값과 같은 규칙 */
@@ -821,13 +925,17 @@ function createObject(cmd, scene) {
       };
       applyBoxOrientation(mesh, mesh.userData.boxAxis, mesh.userData.boxUp);
       if (Array.isArray(cmd.origin)) mesh.position.set(cmd.origin[0], cmd.origin[1], cmd.origin[2]);
-      curveRegistry.set(cmd.id, {
+      const curveEntry = {
         line: mesh,
         positions: initialPoints.slice(),
         colors: initialColors.slice(),
         kind: cmd.type,
         baseColor,
-      });
+        radius: asNumber(cmd.radius, 0),
+        radii: Array.isArray(cmd.radii) ? cmd.radii.slice() : [],
+      };
+      curveRegistry.set(cmd.id, curveEntry);
+      if (cmd.type === 'curve') syncTube(curveEntry);
       break;
     }
 
@@ -1025,6 +1133,10 @@ function createTrail(cmd, scene) {
     // retain 지정 시 해당 값을 최대 포인트 수로 사용 (attach_trail 경로와 동일)
     maxPoints: cmd.retain > 0 ? cmd.retain : 10000,
     type: isPoints ? 'points' : 'curve',
+    kind: isPoints ? 'points' : 'trail',
+    // GlowScript trail_radius: 선 대신 그 굵기의 관으로 그린다
+    radius: isPoints ? 0 : asNumber(cmd.trail_radius, 0),
+    baseColor: [trailColor.r, trailColor.g, trailColor.b],
     interval: Math.max(1, Math.floor(asNumber(cmd.interval, 1)) || 1),
     pps: Math.max(0, asNumber(cmd.pps, 0)),
     counter: 0,
@@ -1055,6 +1167,7 @@ function updateTrail(cmd) {
     new THREE.Float32BufferAttribute(trail.positions, 3),
   );
   trail.line.geometry.computeBoundingSphere();
+  if (trail.type === 'curve' && trail.radius > 0) syncTube(trail);
 }
 
 /**
@@ -1189,7 +1302,12 @@ function updateMesh(cmd, scene) {
     registryUpdates.emissive = cmd.emissive;
   }
 
-  if (cmd.radius !== undefined && mesh.geometry) {
+  const curveForRadius = cmd.radius !== undefined ? curveRegistry.get(cmd.id) : null;
+  if (curveForRadius) {
+    curveForRadius.radius = asNumber(cmd.radius, 0);
+    syncTube(curveForRadius);
+  }
+  if (cmd.radius !== undefined && mesh.geometry && !curveForRadius) {
     registryUpdates.radius = cmd.radius;
     // geometry 재생성 (sphere, cone, cylinder, ring)
     let newGeom;
@@ -1539,6 +1657,7 @@ export function processBatch(commands, scene) {
             new THREE.Float32BufferAttribute([], 3),
           );
           trail.line.geometry.computeBoundingSphere();
+          if (trail.tube) syncTube(trail);
         }
         break;
       }
@@ -1575,6 +1694,7 @@ export function processBatch(commands, scene) {
             : pts.map(() => c.baseColor);
           for (const p of pts) c.positions.push(p[0], p[1], p[2]);
           for (const col of cols) c.colors.push(col[0], col[1], col[2]);
+          if (c.radii) c.radii.push(...(Array.isArray(cmd.radii) && cmd.radii.length === pts.length ? cmd.radii : pts.map(() => 0)));
           refreshCurveGeometry(c);
         }
         break;
@@ -1589,6 +1709,7 @@ export function processBatch(commands, scene) {
             : pts.map(() => c.baseColor);
           c.positions = pts.flat();
           c.colors = cols.flat();
+          c.radii = Array.isArray(cmd.radii) && cmd.radii.length === pts.length ? cmd.radii.slice() : pts.map(() => 0);
           refreshCurveGeometry(c);
         }
         break;
@@ -1598,6 +1719,7 @@ export function processBatch(commands, scene) {
         if (c) {
           c.positions.length = 0;
           c.colors.length = 0;
+          if (c.radii) c.radii.length = 0;
           refreshCurveGeometry(c);
         }
         break;
