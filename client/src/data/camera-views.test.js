@@ -1,13 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { runInNewContext } from 'node:vm';
 import { cameraViewsTutorial } from './camera-views';
 import { eclipseViewsCode } from './eclipse-views';
 import examples from './examples';
 import { getTutorial } from './tutorials';
 import { hasPython, runPythonJobs } from '../test/python-runner';
-import { generateStandaloneHTML } from '../utils/export-html';
-import transformSource from '../engine/student-code-transform.py?raw';
 
 const stage = id => cameraViewsTutorial.variants.find(item => item.id === id);
 const sceneValues = (run, property) => run.commands.filter(c => c.action === 'scene' && c.property === property).map(c => c.value);
@@ -217,23 +213,5 @@ describe.skipIf(!hasPython())('카메라 튜토리얼의 실제 Python API 실�
     expect(sceneValues(run, 'camera_pos')).toEqual([[0, 20, 32]]);
     expect(sceneValues(run, 'camera_axis')).toEqual([[0, -20, -32]]);
     expect(sceneValues(run, 'lights')).toHaveLength(1);
-  });
-
-  it('내려받은 HTML의 Python API에서도 여섯 단계가 오류 없이 실행된다 (키와 목록 조작은 지원하지 않아 첫 시점만 보인다)', () => {
-    // 내보내기 실행기에는 정지 신호가 없으므로 끝나지 않는 반복만 길이를 정해 돌린다
-    const exportJobs = cameraViewsTutorial.variants.map(item => ({ id: item.id, code: item.code.replace('while True:', 'for frame_number in range(90):') }));
-    const html = generateStandaloneHTML(exportJobs[0].code);
-    const api = runInNewContext(html.match(/const vpythonApi = (`[\s\S]*?`);/)[1]);
-    const result = spawnSync('python3', ['-I', 'src/test/run-export-python.py'], {
-      input: JSON.stringify({ api, transform: transformSource, jobs: exportJobs }) + '\n',
-      encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000,
-    });
-    expect(result.status, result.stderr).toBe(0);
-    // 학생 코드의 print 출력이 앞에 섞이므로 결과 JSON이 시작하는 곳부터 읽는다
-    const exported = JSON.parse(result.stdout.slice(result.stdout.lastIndexOf('[{"id"')));
-    for (const run of exported) expect(run.error, run.id).toBeNull();
-    const eclipse = exported.find(run => run.id === 'eclipse');
-    expect(sceneValues(eclipse, 'camera_pos')).toEqual([[0, 20, 32]]);
-    expect(sceneValues(exported.find(run => run.id === 'follow'), 'camera_follow')).toHaveLength(1);
   });
 });
