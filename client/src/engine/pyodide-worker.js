@@ -325,6 +325,10 @@ _vpython_names = [
     'random', 'arange', 'clock', 'msclock', 'sign', 'combin', 'print_options',
     # GlowScript 호환: 캔버스·묶음·단면/경로 생성기·캡션 글자·부착물
     'canvas', 'group', 'shapes', 'paths', 'wtext', 'attach_trail', 'attach_light',
+    # GlowScript 호환: 옛 이름·파일·버전·출력 (display=canvas, gdisplay·vp_graph=graph 등)
+    'display', 'gdisplay', 'vp_graph', 'series', 'ghistogram', 'set_crosshairs_disabled', 'print_anchor',
+    'update', 'version', 'glowVersion', 'get_library', 'read_local_file', 'download', 'console', 'alert',
+    'factorial', 'radians', 'degrees',
 ]
 # GlowScript처럼 from vpython import * 가 math의 공개 이름(sin, cos, pi, sqrt ...)도 제공한다
 import math as _math_for_export
@@ -333,6 +337,8 @@ for _name in _vpython_names:
     if _name in globals():
         setattr(vpython_module, _name, globals()[_name])
 sys.modules['vpython'] = vpython_module
+# GlowScript처럼 from visual import *, import vis, from visual.graph import * 도 같은 모듈이다
+sys.modules['visual'] = sys.modules['vis'] = sys.modules['visual.graph'] = vpython_module
 `);
       // vpython API 로딩 완료
     }

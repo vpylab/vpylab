@@ -112,6 +112,20 @@ function attachToGroup(mesh, groupId, scene) {
   parent.add(mesh);
 }
 
+/** 브라우저 내려받기 (GlowScript download·capture). 내려받기를 막는 화면에서는 아무 일도 일어나지 않는다. */
+function saveFile(filename, blob) {
+  if (typeof document === 'undefined' || typeof URL?.createObjectURL !== 'function') return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 /** 정점 색 속성을 한 색으로 채운다 */
 function fillColorAttribute(geometry, rgb) {
   const attr = geometry?.getAttribute?.('color');
@@ -420,6 +434,61 @@ function isImageSurface(spec) {
 }
 
 // 조명 및 사용자 shininess가 바뀌어도 동일한 재질 규칙을 사용합니다.
+/** GlowScript texture= 사전 {'file', 'bumpmap', 'place', 'flipx', 'flipy', 'turn'}에서 그림 파일만 꺼낸다 */
+function textureFile(spec) {
+  return spec && typeof spec === 'object' ? (spec.file ?? null) : spec;
+}
+
+/** bumpmaps.* 이름(bump:gravel)은 같은 이름의 무늬를 요철로 쓰고, 그림 주소는 그대로 불러온다 */
+function bumpTexture(spec) {
+  if (!spec || typeof spec !== 'string') return null;
+  if (spec.startsWith('bump:')) {
+    // GlowScript bumpmaps: gravel·rock·stones·stucco·wood_old (wood도 받는다)
+    const name = { rock: 'granite', wood_old: 'wood' }[spec.slice(5)] || spec.slice(5);
+    return resolveTexture(`preset:${name}`);
+  }
+  return resolveTexture(spec);
+}
+
+/**
+ * GlowScript texture 사전의 뒤집기·돌리기·요철을 재질에 적용한다 (lib/glow/primitives.js texture 설정).
+ * flipx·flipy는 좌우·상하 뒤집기, turn은 90도 단위 회전, bumpmap은 요철 그림이다.
+ */
+function applyTextureOptions(material, spec) {
+  if (!material || !spec || typeof spec !== 'object') return;
+  const turn = Math.round(Number(spec.turn) || 0);
+  if (material.map && (spec.flipx || spec.flipy || turn)) {
+    // 같은 그림을 쓰는 다른 물체에 영향이 없도록 복제해 변환한다(그림 데이터는 함께 쓴다)
+    const map = material.map.clone();
+    map.center.set(0.5, 0.5);
+    map.repeat.set(spec.flipx ? -1 : 1, spec.flipy ? -1 : 1);
+    map.rotation = turn * Math.PI / 2;
+    map.needsUpdate = true;
+    material.map = map;
+  }
+  if (spec.bumpmap && 'bumpMap' in material) {
+    material.bumpMap = bumpTexture(spec.bumpmap);
+    material.bumpScale = 0.05;
+  }
+  material.needsUpdate = true;
+}
+
+/** GlowScript texture의 place('left' 'right' 'sides' 'ends' 'all')를 box의 면별 재질로 나눈다 (box +x·-x 면이 left·right) */
+function texturePlacedMaterials(material, spec) {
+  const place = spec && typeof spec === 'object' ? spec.place : null;
+  if (!place) return material;
+  const names = new Set(Array.isArray(place) ? place : [place]);
+  const ends = names.has('ends') || names.has('all');
+  const right = ends || names.has('right');
+  const left = ends || names.has('left');
+  const sides = names.has('sides') || names.has('all');
+  const plain = material.clone();
+  plain.map = null;
+  plain.bumpMap = null;
+  // BoxGeometry 면 순서: +x, -x, +y, -y, +z, -z
+  return [right, left, sides, sides, sides, sides].map((textured) => (textured ? material : plain));
+}
+
 function applySurface(material, spec, texture) {
   if (!material || !('roughness' in material)) return;
   const name = String(spec || '').replace('preset:', '');
@@ -709,7 +778,8 @@ function createObject(cmd, scene) {
   let mesh;
 
   const col = toThreeColor(cmd.color || [1, 1, 1]);
-  const tex = surfacePlaceholder(cmd.texture, scene._renderer);
+  const texFile = textureFile(cmd.texture);
+  const tex = surfacePlaceholder(texFile, scene._renderer);
   material = new THREE.MeshStandardMaterial({
     color: col,
     map: tex || null,
@@ -721,10 +791,11 @@ function createObject(cmd, scene) {
     opacity: cmd.opacity ?? 1,
   });
   if (tex) {
-    applySurface(material, cmd.texture, tex);
+    applySurface(material, texFile, tex);
     material.userData = material.userData || {};
-    material.userData.textureSpec = cmd.texture;
-    finishSurfaceImage(material, cmd.texture, scene._renderer);
+    material.userData.textureSpec = texFile;
+    finishSurfaceImage(material, texFile, scene._renderer);
+    applyTextureOptions(material, cmd.texture);
   }
 
   switch (cmd.type) {
@@ -747,7 +818,7 @@ function createObject(cmd, scene) {
     case 'box': {
       const size = resolveBoxSize(cmd);
       geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
-      mesh = new THREE.Mesh(geometry, material);
+      mesh = new THREE.Mesh(geometry, tex ? texturePlacedMaterials(material, cmd.texture) : material);
       mesh.userData = {
         ...(mesh.userData || {}),
         vpType: 'box',
@@ -1281,14 +1352,16 @@ function updateMesh(cmd, scene) {
   }
 
   if (cmd.texture !== undefined) {
-    const newTex = surfacePlaceholder(cmd.texture, scene._renderer);
+    const newFile = textureFile(cmd.texture);
+    const newTex = surfacePlaceholder(newFile, scene._renderer);
     const apply = (mat) => {
       if (!mat) return;
       mat.map = newTex || null;
-      applySurface(mat, cmd.texture, mat.map);
+      applySurface(mat, newFile, mat.map);
       mat.userData = mat.userData || {};
-      mat.userData.textureSpec = cmd.texture || null;
-      finishSurfaceImage(mat, cmd.texture, scene._renderer);
+      mat.userData.textureSpec = newFile || null;
+      finishSurfaceImage(mat, newFile, scene._renderer);
+      applyTextureOptions(mat, cmd.texture);
       mat.needsUpdate = true;
     };
     if (mesh.isGroup) {
@@ -1763,12 +1836,14 @@ export function processBatch(commands, scene) {
         compoundAppearance.init(group);
         compoundAppearance.apply(group, cmd);
         if (cmd.texture) {
-          const tex = resolveTexture(cmd.texture);
+          const file = textureFile(cmd.texture);
+          const tex = resolveTexture(file);
           group.traverse((child) => eachMaterial(child, (mat) => {
             mat.map = tex || null;
-            applySurface(mat, cmd.texture, mat.map);
+            applySurface(mat, file, mat.map);
             mat.userData ||= {};
-            mat.userData.textureSpec = cmd.texture;
+            mat.userData.textureSpec = file;
+            applyTextureOptions(mat, cmd.texture);
             mat.needsUpdate = true;
           }));
         }
@@ -1846,6 +1921,24 @@ export function processBatch(commands, scene) {
       case 'scene_unbind':
         for (const name of (cmd.events || [])) sceneBoundEvents.delete(eventKey(name, canvasId));
         break;
+
+      // === GlowScript download()·scene.capture() — 파일로 내려받기 ===
+      case 'download':
+        saveFile(String(cmd.filename || 'download.txt'), new Blob([String(cmd.data ?? '')], { type: 'text/plain' }));
+        break;
+      case 'capture': {
+        const renderer = scene._renderer;
+        const camera = scene._cameraSystem?.camera;
+        if (renderer && camera) {
+          // preserveDrawingBuffer가 없어도 되도록 찍기 직전에 한 번 그린다
+          updateTextBillboards(camera, scene);
+          renderer.render(scene, camera);
+          renderer.domElement.toBlob((blob) => {
+            if (blob) saveFile(String(cmd.filename || 'capture.png'), blob);
+          }, 'image/png');
+        }
+        break;
+      }
       default:
         console.warn(`[Bridge] 알 수 없는 액션: ${cmd.action}`);
     }

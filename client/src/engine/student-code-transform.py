@@ -37,7 +37,7 @@ import time
 import tokenize
 
 # 바로 부르는 코루틴 이름 (vpython-api.py에서 async def로 정의)
-BLOCKING_NAMES = frozenset({'rate', 'sleep', '악기', '음표', 'play_note_and_wait', '화음', 'input'})
+BLOCKING_NAMES = frozenset({'rate', 'sleep', '악기', '음표', 'play_note_and_wait', '화음', 'input', 'read_local_file'})
 # scene.<이름>(...) 형태의 코루틴 메서드
 SCENE_BLOCKING_ATTRS = frozenset({'pause', 'waitfor'})
 # `import vpython as vp` 뒤 vp.rate()·vp.scene.pause()를 인식하기 위한 모듈 이름
@@ -97,13 +97,14 @@ def _js_str(value):
     if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
         return str(int(value))
     if isinstance(value, (list, tuple)):
-        return ','.join('' if item is None else _js_str(item) for item in value)
+        # GlowScript(RapydScript) 리스트를 글자로 바꾸면 '[x, y]' (안의 글자에 따옴표가 없다)
+        return '[' + ', '.join(_js_str(item) for item in value) + ']'
     return str(value)
 
 
 def gs_add(left, right):
     """GlowScript 코드의 `+`: 파이썬에서 되는 덧셈은 그대로 하고, 문자열과 다른 값을 더해 TypeError가 나면
-    GlowScript(JavaScript)처럼 글자로 이어 붙인다. 예: 'ab' + ['c', 'd'] → 'abc,d'"""
+    GlowScript처럼 글자로 이어 붙인다. 예: 'ab' + ['c', 'd'] → 'ab[c, d]'"""
     try:
         return left + right
     except TypeError:
@@ -968,7 +969,7 @@ def _repair_bare_global(source, error):
             f"{error.lineno}번 줄: 이름 없이 쓴 {code.strip()}은 GlowScript처럼 건너뜁니다. 바꿀 전역 변수 이름을 함께 쓰세요.")
 
 
-_CONDITION_ASSIGN = re.compile(r'^(?P<indent>[ \t]*)(?P<kw>if|elif|while)(?P<sp>[ \t]+)(?P<target>[^=#\n]+?)[ \t]*=(?!=)[ \t]*(?P<value>[^#\n]+?)[ \t]*:(?P<rest>[ \t]*(?:#.*)?)$')
+_CONDITION_ASSIGN = re.compile(r'^(?P<indent>[ \t]*)(?P<kw>if|elif)(?P<sp>[ \t]+)(?P<target>[^=#\n]+?)[ \t]*=(?!=)[ \t]*(?P<value>[^#\n]+?)[ \t]*:(?P<rest>[ \t]*(?:#.*)?)$')
 
 
 def _repair_condition_assignment(source, error):
@@ -1025,7 +1026,71 @@ def _repair_chained_keyword(source, error):
     return None
 
 
-_SYNTAX_REPAIRS = (_repair_positional_after_keyword, _repair_bare_global, _repair_condition_assignment, _repair_chained_keyword)
+def _repair_odd_keyword(source, error):
+    """RapydScript가 받아들이는 이상한 이름 인자 두 가지:
+    - 괄호로 싼 이름 인자 f(a=1, (color=color.yellow)) → 보통 이름 인자 color=color.yellow
+    - 이름 자리에 숫자 f(1=vector(...)) → GlowScript는 '1'이라는 쓸모없는 속성으로 두므로 그 인자를 뺀다"""
+    if not error.lineno:
+        return None
+    starts = _line_starts(source)
+    position = starts[error.lineno - 1] + max(0, (error.offset or 1) - 1)
+    tokens = _safe_tokens(source)
+    absolute = lambda pos: starts[pos[0] - 1] + pos[1]
+    call = _enclosing_call(source, tokens, position)
+    if call is None:
+        # 오류 위치가 괄호 묶음 (k=v) 안이면, 그 괄호를 품은 호출을 찾는다
+        stack = []
+        for tok in tokens:
+            if absolute(tok.start) >= position:
+                break
+            if tok.type == tokenize.OP and tok.string in '([{':
+                stack.append(absolute(tok.start))
+            elif tok.type == tokenize.OP and tok.string in ')]}' and stack:
+                stack.pop()
+        if stack:
+            position = stack[-1]
+            call = _enclosing_call(source, tokens, position)
+    if call is None:
+        return None
+    args = _split_args(tokens, *call)
+    for index, (first, last) in enumerate(args):
+        toks = tokens[first:last + 1]
+        begin, end = absolute(toks[0].start), absolute(toks[-1].end)
+        if not (begin <= position <= end):
+            continue
+        if (len(toks) >= 5 and toks[0].string == '(' and toks[-1].string == ')' and toks[1].type == tokenize.NAME
+                and toks[2].string == '='):
+            inner = source[absolute(toks[1].start):absolute(toks[-2].end)]
+            fixed = inner + '\n' * max(0, source.count('\n', begin, end) - inner.count('\n'))
+            return (source[:begin] + fixed + source[end:],
+                    f"{error.lineno}번 줄: 이름 인자를 괄호로 쌌습니다({toks[1].string}=…). GlowScript처럼 보통 이름 인자로 읽습니다.")
+        if len(toks) >= 3 and toks[0].type == tokenize.NUMBER and toks[1].string == '=':
+            # 앞뒤 쉼표까지 지워 인자 하나를 뺀다(줄 수는 유지)
+            if index + 1 < len(args):
+                end = absolute(tokens[args[index + 1][0]].start)
+            elif index > 0:
+                begin = absolute(tokens[args[index - 1][1]].end)
+            removed = source[begin:end]
+            return (source[:begin] + '\n' * removed.count('\n') + source[end:],
+                    f"{error.lineno}번 줄: 이름 자리에 숫자를 쓴 인자({toks[0].string}=…)는 GlowScript에서도 아무 일을 하지 않으므로 빼고 실행합니다.")
+    return None
+
+
+def _repair_operator_line(source, error):
+    """줄 맨 앞의 | (예: '|+sphere(...)') — GlowScript는 앞 줄 표식과 이어 읽어 sphere(...)를 그대로 실행한다."""
+    if not error.lineno or not error.msg.startswith('invalid syntax'):
+        return None
+    lines = source.split('\n')
+    line = lines[error.lineno - 1] if error.lineno <= len(lines) else ''
+    match = re.match(r'^([ \t]*)\|[ \t]*\+?[ \t]*(?=[A-Za-z_])', line)
+    if not match:
+        return None
+    lines[error.lineno - 1] = match.group(1) + line[match.end():]
+    return ('\n'.join(lines), f"{error.lineno}번 줄: 줄 맨 앞의 |는 GlowScript처럼 무시하고 실행합니다.")
+
+
+_SYNTAX_REPAIRS = (_repair_positional_after_keyword, _repair_bare_global, _repair_condition_assignment, _repair_chained_keyword,
+                   _repair_odd_keyword, _repair_operator_line)
 
 
 def _parse_tolerant(source, filename):

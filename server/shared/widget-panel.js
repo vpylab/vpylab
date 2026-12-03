@@ -204,6 +204,7 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
    * 한 번 답하면 입력창을 잠그고, Python 쪽이 widget_delete로 지운다.
    */
   function createInputPrompt(cmd) {
+    if (cmd.kind === 'file') return createFilePrompt(cmd);
     const panel = ensurePanel(cmd.canvas_id);
     const wrap = document.createElement('div');
     wrap.dataset.widgetId = cmd.id;
@@ -244,6 +245,35 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
     panel.appendChild(wrap);
     widgetRegistry.set(cmd.id, { canvasId: cmd.canvas_id || 'scene', el: wrap, input: inputEl, kind: 'input', value: null });
     inputEl.focus();
+  }
+
+  /**
+   * GlowScript read_local_file() — 파일 고르기 칸. 고른 파일의 이름·글자·크기·종류·날짜를 Python에 돌려준다.
+   */
+  function createFilePrompt(cmd) {
+    const panel = ensurePanel(cmd.canvas_id);
+    const wrap = document.createElement('div');
+    wrap.dataset.widgetId = cmd.id;
+    wrap.dataset.vpylabInput = '';
+    wrap.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const inputEl = document.createElement('input');
+    inputEl.type = 'file';
+    inputEl.setAttribute('aria-label', document.documentElement.lang.startsWith('en') ? 'Choose a file' : '파일 고르기');
+    inputEl.addEventListener('change', () => {
+      const file = inputEl.files?.[0];
+      if (!file) return;
+      inputEl.disabled = true;
+      const reader = new FileReader();
+      reader.onload = () => postInputValue(cmd.id, JSON.stringify({
+        name: file.name, text: String(reader.result ?? ''), size: file.size, type: file.type,
+        date: file.lastModified ? new Date(file.lastModified).toString() : '',
+      }));
+      reader.onerror = () => postInputValue(cmd.id, JSON.stringify({ name: file.name, text: '', size: file.size, type: file.type, date: '' }));
+      reader.readAsText(file);
+    });
+    wrap.appendChild(inputEl);
+    panel.appendChild(wrap);
+    widgetRegistry.set(cmd.id, { canvasId: cmd.canvas_id || 'scene', el: wrap, input: inputEl, kind: 'input', value: null });
   }
 
   /**

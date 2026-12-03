@@ -134,6 +134,7 @@ for name, value in api_namespace.items():
     if not name.startswith('_'):
         setattr(vpython_module, name, value)
 sys.modules['vpython'] = vpython_module
+sys.modules['visual'] = sys.modules['vis'] = sys.modules['visual.graph'] = vpython_module  # Worker와 같이
 
 # === 피지컬 컴퓨팅 키트 (Worker와 같이 vpython 다음에 `피지컬키트` 모듈로 등록) ===
 kit_module = types.ModuleType('피지컬키트')

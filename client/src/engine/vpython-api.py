@@ -231,6 +231,22 @@ class vector:
             self.x * other.y - self.y * other.x,
         )
 
+    # GlowScript(JavaScript) 스타일 메서드 — v.add(w), v.sub(w), v.multiply(k), v.divide(k), v.equals(w)
+    def add(self, other):
+        return self + other
+
+    def sub(self, other):
+        return self - other
+
+    def multiply(self, k):
+        return self * k
+
+    def divide(self, k):
+        return self / k
+
+    def equals(self, other):
+        return isinstance(other, vector) and self.x == other.x and self.y == other.y and self.z == other.z
+
     def to_list(self):
         return [self.x, self.y, self.z]
 
@@ -294,10 +310,39 @@ class vector:
 vec = vector
 
 
+def _texture_spec(value):
+    """texture= 값을 브릿지로 보낼 모양으로. GlowScript처럼 사전 {'file', 'bumpmap', 'place', 'flipx', 'flipy', 'turn'}도 받는다."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        if not isinstance(value.get('file'), str):
+            raise ValueError("You must specify a file name for a texture. (texture 사전에는 'file'을 꼭 넣습니다)")
+        place = value.get('place')
+        return {
+            'file': value['file'],
+            'bumpmap': value.get('bumpmap') if isinstance(value.get('bumpmap'), str) else None,
+            'place': [place] if isinstance(place, str) else (list(place) if place else None),
+            'flipx': bool(value.get('flipx', False)),
+            'flipy': bool(value.get('flipy', False)),
+            'turn': int(value.get('turn', 0) or 0),
+        }
+    return value
+
+
 def _serialize_command_value(value):
     """Three.js 브릿지로 보낼 수 있는 JSON 친화 값으로 변환."""
     if isinstance(value, vector):
         return value.to_list()
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        serialized = {}
+        for key, item in value.items():
+            converted = _serialize_command_value(item)
+            if converted is None and item is not None:
+                return None
+            serialized[str(key)] = converted
+        return serialized
     if isinstance(value, (int, float, bool, str)):
         return value
     if isinstance(value, (list, tuple)):
@@ -516,6 +561,31 @@ class _ColorPalette:
     }
 
     @staticmethod
+    def to_html(c):
+        """GlowScript color.to_html(v) → 'rgb(r,g,b)' (0~255)"""
+        c = _coerce_vector(c, vector(0, 0, 0))
+        r, g, b = (int(math.floor(255 * v)) for v in (c.x, c.y, c.z))
+        return f'rgb({r},{g},{b})'
+
+    @staticmethod
+    def to_html_rgba(c, a=1):
+        """GlowScript color.to_html_rgba(v, a) → 'rgba(r,g,b,a)'"""
+        c = _coerce_vector(c, vector(0, 0, 0))
+        r, g, b = (int(math.floor(255 * v)) for v in (c.x, c.y, c.z))
+        return f'rgba({r},{g},{b},{a})'
+
+    @staticmethod
+    def blend(c1, c2):
+        """GlowScript color.blend(c1, c2) — 색상(hue)은 색상환에서 가까운 쪽으로 평균, 채도·명도는 평균 (lib/glow/color.js)"""
+        h1 = color.rgb_to_hsv(_coerce_vector(c1, vector(0, 0, 0)))
+        h2 = color.rgb_to_hsv(_coerce_vector(c2, vector(0, 0, 0)))
+        small, big = sorted((h1.x, h2.x))
+        if big - small > 0.5:
+            small, big = big, small + 1
+        hue = (small + big) / 2
+        return color.hsv_to_rgb(vector(hue % 1, (h1.y + h2.y) / 2, (h1.z + h2.z) / 2))
+
+    @staticmethod
     def hsv_to_rgb(c):
         """색상(h)·채도(s)·명도(v) 벡터 → RGB 벡터. 각 성분은 0~1 (GlowScript 호환)
         예: color.hsv_to_rgb(vector(0.33, 1, 1)) → 초록"""
@@ -717,6 +787,10 @@ class _GObject(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
     _vector_attrs = ('pos', 'axis', 'size', 'up', 'color', 'velocity', 'trail_color')
 
     def __init__(self, obj_type, **kwargs):
+        if 'display' in kwargs:   # 고전 VPython·GlowScript: display=는 canvas=와 같다
+            kwargs.setdefault('canvas', kwargs.pop('display'))
+        if 'texture' in kwargs:
+            kwargs['texture'] = _texture_spec(kwargs['texture'])
         self._id = _new_id(kwargs.get('canvas'))
         self._type = obj_type
         self._group = _group_ref(kwargs.pop('group', None))
@@ -873,11 +947,11 @@ class _GObject(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
 
     @texture.setter
     def texture(self, value):
-        self._texture = value
+        self._texture = _texture_spec(value)
         _add_command({
             "action": "update",
             "id": self._id,
-            "texture": value,
+            "texture": self._texture,
         })
 
     # === 공통 메서드 ===
@@ -1560,6 +1634,8 @@ class label(_Pickable, _JsUndefined):
     _VECTOR_OPTIONS = ('color', 'background', 'linecolor')
 
     def __init__(self, **kwargs):
+        if 'display' in kwargs:
+            kwargs.setdefault('canvas', kwargs.pop('display'))
         object.__setattr__(self, '_id', _new_id(kwargs.get('canvas')))
         _track_scene_object(self)
         self._pos = kwargs.get('pos', vector(0, 0, 0))
@@ -2393,6 +2469,8 @@ class compound(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
         super().__setattr__(name, value)
 
     def __init__(self, objects, *extra, **kwargs):
+        if 'display' in kwargs:
+            kwargs.setdefault('canvas', kwargs.pop('display'))
         if extra:
             # GlowScript(JavaScript)는 두 번째 리스트부터 버린다 — 그 물체들은 묶이지 않고 따로 남는다
             _compat_warning("compound()에는 묶을 물체를 리스트 하나에 모두 넣습니다. 예: compound([a, b, c]). "
@@ -2427,7 +2505,7 @@ class compound(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
         self._opacity = self._check_unit(kwargs.get('opacity', 1.0), 'opacity')
         self._shininess = self._check_unit(kwargs.get('shininess', 0.6), 'shininess')
         self._emissive = kwargs.get('emissive', False)
-        self._texture = kwargs.get('texture', None)
+        self._texture = _texture_spec(kwargs.get('texture', None))
         self._init_trail(kwargs)
 
         # 하위 객체 ID 수집 — 묶인 객체는 scene.objects에서 빠진다 (GlowScript와 같음)
@@ -2616,8 +2694,8 @@ class compound(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
 
     @texture.setter
     def texture(self, value):
-        self._texture = value
-        _add_command({"action": "update", "id": self._id, "texture": value})
+        self._texture = _texture_spec(value)
+        _add_command({"action": "update", "id": self._id, "texture": self._texture})
 
     def rotate(self, angle, axis=None, origin=None):
         """origin(기본: 자기 위치)을 지나는 axis(기본: 자기 axis) 축으로 angle(라디안)만큼 전체를 회전"""
@@ -3015,8 +3093,8 @@ class _MeshFace(_Pickable):
 
     @texture.setter
     def texture(self, value):
-        self._texture = value
-        _add_command({'action': 'update', 'id': self._id, 'texture': value})
+        self._texture = _texture_spec(value)
+        _add_command({'action': 'update', 'id': self._id, 'texture': self._texture})
 
     @property
     def vs(self):
@@ -3535,6 +3613,10 @@ class _EventInfo:
         self.ctrl = bool(ctrl) if ctrl is not None else 'ctrl' in held
         self.alt = bool(alt) if alt is not None else 'alt' in held
         self.which = 1 if name in ('mousedown', 'mouseup', 'click') else None
+        # GlowScript 마우스 이벤트: 왼쪽 버튼만 이벤트를 만들므로 press/release는 'left' 또는 None
+        self.press = 'left' if name == 'mousedown' else None
+        self.release = 'left' if name in ('mouseup', 'click') else None
+        self.type = name
 
 
 # bind된 핸들러 저장: { event_name: [handler, ...] }
@@ -3573,8 +3655,8 @@ def _process_pending_events():
                 shift=evt.get('shift'), ctrl=evt.get('ctrl'), alt=evt.get('alt'),
             )
             if 'clientX' in evt:
-                info.clientX = evt['clientX']
-                info.clientY = evt['clientY']
+                info.clientX = info.pageX = evt['clientX']
+                info.clientY = info.pageY = evt['clientY']
             info.canvas = _canvases.get(evt.get('canvas_id', 'scene'), scene)
             # VPython 위젯 콜백에는 해당 위젯을 전달한다(.selected/.index/.checked 포함).
             widget = _widget_instances.get(widget_id)
@@ -4400,6 +4482,40 @@ class _Scene(_VectorOwner, _JsUndefined):
         for n in names:
             _unbind(_scene_event_key(self._id, n), handler)
 
+    def trigger(self, event_name, data=None):
+        """GlowScript scene.trigger(type, data) — 그 이름으로 bind한 함수를 지금 부른다.
+        함수가 받는 이벤트 객체의 .type은 이름, .event는 data, .canvas는 이 캔버스다."""
+        info = _EventInfo(event_name)
+        info.type = event_name
+        info.event = data
+        info.canvas = self
+        import inspect as _inspect
+        for h in list(_event_handlers.get(_scene_event_key(self._id, event_name), [])):
+            try:
+                _inspect.signature(h).bind(info)
+                result = h(info)
+            except TypeError:
+                result = h()
+            if asyncio.iscoroutine(result):
+                _spawn_task(result, 'event handler')
+
+    @property
+    def axis(self):
+        """GlowScript canvas.axis — forward와 같은 뜻(카메라가 보는 방향)"""
+        return self.forward
+
+    @axis.setter
+    def axis(self, value):
+        self.forward = value
+
+    def capture(self, filename='', include_overlay=True):
+        """GlowScript scene.capture(filename) — 지금 3D 화면을 PNG 파일로 내려받는다(라벨 포함)."""
+        name = str(filename or 'capture')
+        if not name.lower().endswith('.png'):
+            name += '.png'
+        self._add_command({"action": "capture", "filename": name, "include_overlay": bool(include_overlay)})
+        _send_commands()
+
     async def waitfor(self, event_names):
         """이벤트가 올 때까지 기다렸다가 이벤트 객체를 돌려준다 (GlowScript scene.waitfor).
         ev = scene.waitfor('click')            # ev.pos, ev.pick
@@ -4461,7 +4577,7 @@ _selected_canvas = scene
 _canvas_calls = 0
 
 
-def canvas(**kwargs):
+def _make_canvas(**kwargs):
     """독립된 객체·카메라·입력·오버레이를 가진 VPython 캔버스."""
     global _canvas_calls, _selected_canvas
     _canvas_calls += 1
@@ -4476,7 +4592,27 @@ def canvas(**kwargs):
     return result
 
 
-canvas.get_selected = lambda: _selected_canvas
+class _CanvasFactory:
+    """canvas(...)로 새 캔버스를 만든다. GlowScript처럼 canvas.selected · canvas.get_selected() · canvas.all도 있다."""
+
+    def __call__(self, **kwargs):
+        return _make_canvas(**kwargs)
+
+    @property
+    def selected(self):
+        return _selected_canvas if _selected_canvas is not None else scene
+
+    def get_selected(self):
+        return _selected_canvas
+
+    # GlowScript lib/glow/canvas.js에서도 canvas.all은 늘 빈 리스트다
+    all = []
+
+    def __repr__(self):
+        return '<canvas>'
+
+
+canvas = _CanvasFactory()
 
 
 # === attach_arrow — 객체의 벡터 속성을 따라다니는 화살표 ===
@@ -5801,6 +5937,15 @@ class path_object(object):
                       roundness=roundness, invert=invert, scale=scale, xscale=xscale, yscale=yscale)
             return convert(pos=pos, up=up, points=c)
 
+    def octagon(self, pos=vec(0,0,0), np=8, length=6, rotate=0.0, thickness=None,
+                      roundness=0.0, invert=False, scale=1.0, xscale=1.0, yscale=1.0, up=vec(0,1,0)):
+            # GlowScript paths.octagon (lib/glow/shapespaths.js)
+            if thickness is not None:
+                raise AttributeError("Thickness is not allowed in an octagonal path")
+            c = shapes.ngon(np=np, length=length, rotate=rotate + pi/8, thickness=0,
+                      roundness=roundness, invert=invert, scale=scale, xscale=xscale, yscale=yscale)
+            return convert(pos=pos, up=up, points=c)
+
     def star(self, pos=vec(0,0,0), radius=3, n=5, iradius=None, rotate=0.0, thickness=None,
                       roundness=0.0, invert=False, scale=1.0, xscale=1.0, yscale=1.0, up=vec(0,1,0)):
             if thickness is not None:
@@ -6598,6 +6743,117 @@ async def input(prompt=''):
     # 터미널처럼 질문과 답을 콘솔에 남긴다
     print(f"{prompt}{value}")
     return value
+
+
+# GlowScript print_anchor — 출력 창 위치. VPyLab 위젯은 캔버스 옆 위젯 칸에 놓이므로 caption_anchor와 같이 쓴다
+print_anchor = [0, 2]
+
+# === GlowScript 호환: 옛 이름·버전·파일·출력 ===
+display = canvas                      # 고전 VPython 이름 (GlowScript에서도 canvas와 같다)
+gdisplay = vp_graph = graph           # 고전 이름 (GlowScript lib/glow/graph.js)
+version = ['3.2', 'glowscript']       # GlowScript가 프로그램 안에 만들어 두는 값
+
+
+def glowVersion():
+    """GlowScript 버전 글자 — VPyLab에서 돌고 있다는 것도 함께 알린다"""
+    return 'Web VPython 3.2 (VPyLab)'
+
+
+def update():
+    """GlowScript update() — 지금까지 바꾼 것을 화면에 보낸다(기다리지 않는다)."""
+    _send_commands()
+
+
+def series(type='lines', **kwargs):
+    """GlowScript의 옛 그래프 시리즈 series(type='lines'|'scatter'|'bar', ...)"""
+    kinds = {'lines': gcurve, 'line': gcurve, 'scatter': gdots, 'bar': gvbars}
+    if kwargs.pop('horizontal', False) and type == 'bar':
+        return ghbars(**kwargs)
+    if type not in kinds:
+        raise ValueError(f"series(type=...)에는 'lines', 'scatter', 'bar'만 쓸 수 있습니다 (받은 값: {type!r})")
+    return kinds[type](**kwargs)
+
+
+def ghistogram(*args, **kwargs):
+    """GlowScript에서도 쓸 수 없는 이름이다 (같은 오류를 낸다)"""
+    raise NotImplementedError("ghistogram is not currently implemented in GlowScript.")
+
+
+def set_crosshairs_disabled(value=True):
+    """GlowScript 빠른 그래프의 십자선을 끈다. VPyLab 그래프에는 십자선이 없으므로 할 일이 없다."""
+    return None
+
+
+def get_library(url):
+    """GlowScript get_library는 JavaScript 파일을 웹에서 불러온다. 파이썬으로 도는 VPyLab에서는
+    JavaScript 라이브러리를 쓸 수 없고, 학생 코드가 인터넷에 접속하지 못하게 막아 두었다."""
+    raise RuntimeError("get_library()는 GlowScript에서 JavaScript 라이브러리를 불러오는 기능이라 VPyLab(파이썬)에서는 쓸 수 없습니다. "
+                       "파이썬 패키지는 import로 불러오세요(예: import numpy).")
+
+
+def download(filename, data):
+    """GlowScript download(filename, data) — 글자 데이터를 파일로 내려받게 한다."""
+    if not isinstance(filename, str) or not isinstance(data, str):
+        raise TypeError("download(filename, data)의 두 값은 모두 글자(str)여야 합니다")
+    _add_command({"action": "download", "filename": filename, "data": data})
+    _send_commands()
+
+
+class _LocalFile:
+    """read_local_file()이 돌려주는 값 — name, text, size, type, date (GlowScript와 같은 이름)"""
+
+    def __init__(self, data):
+        self.name = data.get('name', '')
+        self.text = data.get('text', '')
+        self.size = data.get('size', 0)
+        self.type = data.get('type', '')
+        self.date = data.get('date', '')
+
+    def __repr__(self):
+        return f"<file {self.name!r} {self.size} bytes>"
+
+
+async def read_local_file(place=None):
+    """GlowScript read_local_file() — 화면에 파일 고르기 칸을 띄우고, 고른 파일의 글자를 돌려준다."""
+    request_id = _new_id()
+    _add_command({"action": "input_request", "id": request_id, "prompt": "", "kind": "file"})
+    _send_commands()
+    try:
+        ticks = 0
+        while True:
+            _raise_if_stopped()
+            _raise_task_error()
+            raw = js._getInputValue(request_id)
+            if raw is not None:
+                data = json.loads(str(raw))
+                if data.get('cancelled'):
+                    raise EOFError("파일 고르기가 취소되었습니다")
+                return _LocalFile(json.loads(data.get('value') or '{}'))
+            if _event_handlers:
+                _process_pending_events()
+            if ticks % 10 == 0:
+                _heartbeat()
+            ticks += 1
+            await asyncio.sleep(0.05)
+    finally:
+        _add_command({"action": "widget_delete", "id": request_id})
+        _send_commands()
+
+
+class _Console:
+    """GlowScript 문서에 있는 console.log() — VPyLab에서는 출력 창에 쓴다"""
+
+    @staticmethod
+    def log(*args):
+        print(*args)
+
+
+console = _Console()
+
+
+def alert(message=''):
+    """GlowScript 문서에 있는 alert() — VPyLab에서는 출력 창에 눈에 띄게 쓴다(대화 상자는 띄우지 않는다)"""
+    print(f"⚠️ {message}")
 
 
 # === 학생 코드 실행기 ===
