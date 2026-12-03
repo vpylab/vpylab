@@ -2785,7 +2785,7 @@ class compound(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
         예: wheel2 = wheel.clone(pos=vector(4, 0, 0))"""
         parts = []
         for obj in self._objects:
-            if not hasattr(obj, 'clone'):
+            if not hasattr(obj.__class__, 'clone'):   # 클래스에서 찾는다 (GlowScript 코드의 None 규칙에 속지 않게)
                 raise TypeError(f"compound.clone(): {type(obj).__name__} 객체는 복제할 수 없습니다")
             parts.append(obj.clone())
         args = {
@@ -2917,7 +2917,7 @@ class group(_VectorOwner):
         """하위 객체의 색을 모두 이 색으로"""
         self._color = _coerce_vector(value, vector(1, 1, 1))
         for obj in self._objects:
-            if hasattr(obj, 'color'):
+            if hasattr(obj.__class__, 'color'):
                 obj.color = self._color.clone()
 
     @property
@@ -2935,7 +2935,7 @@ class group(_VectorOwner):
         """origin(화면 좌표)을 지나는 axis 축으로 하위 객체를 하나씩 돌린다. 상대 좌표이므로 origin에서 g.pos를 뺀다."""
         rel_origin = _coerce_vector(origin, self._pos) - self._pos
         for obj in self._objects:
-            if hasattr(obj, 'rotate'):
+            if hasattr(obj.__class__, 'rotate'):
                 obj.rotate(angle, axis=axis, origin=rel_origin)
 
     def rotate(self, angle, axis=None, origin=None):
@@ -4969,7 +4969,7 @@ def attach_trail(obj, color=None, radius=0, retain=-1, type='curve', pps=0, inte
     attach_trail(ball, color=color.green, retain=100)   # 객체가 움직일 때마다 점을 남긴다
     attach_trail(lambda: ball.pos + vector(0, 1, 0))     # 함수 값이 궤적이 된다 (rate()마다 한 점)
     type='points'면 점 궤적, pps=k면 초당 k점까지만, interval=n이면 n번 움직일 때마다 한 점."""
-    if hasattr(obj, 'attach_trail'):
+    if hasattr(obj.__class__, 'attach_trail'):   # 매개변수 type이 내장 type()을 가린다
         return obj.attach_trail(color=color, retain=retain, type=type, pps=pps, radius=radius, interval=interval)
     if callable(obj):
         return _FunctionTrail(obj, color=color, radius=radius, retain=retain, type=type, pps=pps, interval=interval)

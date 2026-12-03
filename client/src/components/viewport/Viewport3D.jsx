@@ -80,6 +80,7 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
       };
     }
     scene.background = new THREE.Color(THEME_BG[theme] || 0xf7f8fa);
+    scene._themeBackground = scene.background.clone();   // 새 실행마다 이 색으로 되돌린다 (clearScene)
 
     // 카메라 — 기본 거리를 8로 줄여 가까이에서 시작
     const camera = new THREE.PerspectiveCamera(60, (width / height) || 1, 0.1, 1000);
@@ -360,6 +361,7 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
   useEffect(() => {
     if (sceneRef?.current) {
       sceneRef.current.background = new THREE.Color(THEME_BG[theme] || 0xf7f8fa);
+      sceneRef.current._themeBackground = sceneRef.current.background.clone();
       sceneRef.current._requestRender?.();
     }
   }, [theme, sceneRef]);

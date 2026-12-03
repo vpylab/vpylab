@@ -1994,6 +1994,8 @@ export function clearScene(scene) {
   scene._canvasHost?.reset?.();
   scene.visible = true;
   scene._cameraRevision = 0;
+  // 이전 실행이 바꾼 배경(scene.background, GlowScript 코드의 검은 배경)을 테마 색으로 되돌린다
+  if (scene._themeBackground?.clone) scene.background = scene._themeBackground.clone();
 
   // 위젯·2D 그래프 DOM 정리
   clearWidgets();

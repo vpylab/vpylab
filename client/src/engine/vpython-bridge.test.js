@@ -698,6 +698,19 @@ describe('vpython-bridge: processBatch', () => {
   });
 });
 
+describe('vpython-bridge: 새 실행의 배경', () => {
+  it('이전 실행이 바꾼 배경(GlowScript 코드의 검은 배경 등)은 다음 실행에서 테마 색으로 돌아온다', () => {
+    const scene = new THREE.Scene();
+    const theme = { r: 0.97, g: 0.97, b: 0.98, clone() { return { ...this }; } };
+    scene._themeBackground = theme;
+    scene.background = theme.clone();
+    processBatch([{ action: 'scene', property: 'background', value: [0, 0, 0] }], scene);
+    expect(scene.background.r).toBe(0);
+    clearScene(scene);
+    expect(scene.background.r).toBe(0.97);
+  });
+});
+
 describe('vpython-bridge: scene 카메라·조명·제목 커맨드', () => {
   let scene;
 
