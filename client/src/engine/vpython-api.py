@@ -193,12 +193,33 @@ class vector:
     def mag2(self):
         return self.x**2 + self.y**2 + self.z**2
 
+    @mag.setter
+    def mag(self, value):
+        """v.mag = 5 — 방향은 그대로 두고 길이만 바꾼다 (GlowScript와 같음)"""
+        direction = self.hat
+        self._set_components(direction._x * value, direction._y * value, direction._z * value)
+
+    @mag2.setter
+    def mag2(self, value):
+        self.mag = float(value) ** 0.5
+
     @property
     def hat(self):
         m = self.mag
         if m == 0:
             return vector(0, 0, 0)
         return self / m
+
+    @hat.setter
+    def hat(self, value):
+        """v.hat = 방향 — 길이는 그대로 두고 방향만 바꾼다 (GlowScript와 같음)"""
+        length = self.mag
+        direction = _coerce_vector(value, vector(0, 0, 0)).hat
+        self._set_components(direction._x * length, direction._y * length, direction._z * length)
+
+    def _set_components(self, x, y, z):
+        self._x, self._y, self._z = float(x), float(y), float(z)
+        self._changed()
 
     def dot(self, other):
         return self.x * other.x + self.y * other.y + self.z * other.z
@@ -327,6 +348,27 @@ class _Pickable:
 
     def __hash__(self):
         return hash(self._id)
+
+
+class _JsUndefined:
+    """GlowScript(JavaScript)에서는 없는 속성을 읽으면 오류 없이 undefined가 된다.
+    'Web VPython 3.2' 표식으로 시작하는 코드에서만 같은 결과가 나오도록 None을 돌려주고 콘솔에 알린다.
+    표식이 없는 파이썬 코드는 지금처럼 AttributeError를 낸다."""
+
+    def __getattr__(self, name):
+        if name.startswith('_') or not _glowscript_defaults:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'", name=name, obj=self)
+        _compat_warning(f"{type(self).__name__.lstrip('_')}에는 '{name}' 속성이 없습니다. "
+                        "GlowScript처럼 값이 없는 것(None)으로 보고 계속 실행합니다.")
+        return None
+
+
+def _keep_extra_attributes(obj, kwargs, handled=()):
+    """GlowScript처럼 만들 때 준 다른 이름(예: sphere(v=vec(2,0,0)), box(mass=1))을 객체의 속성으로 둔다."""
+    for key, value in kwargs.items():
+        if key.startswith('_') or key in handled or hasattr(type(obj), key):
+            continue
+        object.__setattr__(obj, key, value)
 
 
 def _track_scene_object(obj):
@@ -671,7 +713,7 @@ class _Trailable:
 
 
 # === 3D 객체 베이스 클래스 ===
-class _GObject(_Trailable, _VectorOwner, _Pickable):
+class _GObject(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
     _vector_attrs = ('pos', 'axis', 'size', 'up', 'color', 'velocity', 'trail_color')
 
     def __init__(self, obj_type, **kwargs):
@@ -721,6 +763,8 @@ class _GObject(_Trailable, _VectorOwner, _Pickable):
             "trail_color": self._trail_color.to_list() if self._trail_color else None,
             **extra,
         })
+        _keep_extra_attributes(self, kwargs, handled=('pos', 'color', 'visible', 'opacity', 'velocity', 'texture', 'shininess',
+                                                     'emissive', 'trail_type', 'trail_radius', 'retain', 'interval', 'pps'))
 
     @property
     def canvas(self):
@@ -1501,7 +1545,7 @@ class helix(_GObject):
 
 
 # === 새 프리미티브: label (3D 텍스트 라벨) ===
-class label(_Pickable):
+class label(_Pickable, _JsUndefined):
     """3D 위치에 텍스트 라벨을 표시 — 항상 카메라를 향함(Sprite)"""
     def __init__(self, **kwargs):
         self._id = _new_id(kwargs.get('canvas'))
@@ -2305,7 +2349,7 @@ def _object_extent(obj):
     return pos.clone(), pos.clone()
 
 
-class compound(_Trailable, _VectorOwner, _Pickable):
+class compound(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
     """여러 객체를 하나로 묶기. 묶은 뒤에는 하나의 객체처럼 pos·color·rotate()·clone()을 쓴다.
     origin은 묶음의 기준점(기본값은 경계 상자 중심)이고, pos를 지정하면 기준점이 그 자리로 옮겨진다.
     (하위 객체를 나중에 따로 바꾸려면 group()을 사용한다.)"""
@@ -3351,7 +3395,7 @@ class ghbars(_GSeriesBase):
 
 
 # === 이벤트 시스템 (scene.bind, scene.mouse) ===
-class _MouseState:
+class _MouseState(_JsUndefined):
     """scene.mouse — 마우스 상태 폴링 객체. 최신 위치는 메인 스레드가 갱신."""
     def __init__(self, canvas_obj=None):
         self._canvas = canvas_obj
@@ -3564,7 +3608,7 @@ def _anchor_canvas(pos):
     return None
 
 
-class _Widget:
+class _Widget(_JsUndefined):
     _kind = 'widget'
 
     def __init__(self, **kwargs):
@@ -3617,6 +3661,24 @@ class _Widget:
     def delete(self):
         _add_command({"action": "widget_delete", "id": self._id})
 
+    @property
+    def visible(self):
+        return self._visible
+
+    @visible.setter
+    def visible(self, v):
+        self._visible = bool(v)
+        _add_command({"action": "widget_update", "id": self._id, "visible": self._visible})
+
+    @property
+    def text(self):
+        return getattr(self, '_text', '')
+
+    @text.setter
+    def text(self, v):
+        self._text = str(v)
+        _add_command({"action": "widget_update", "id": self._id, "text": self._text})
+
 
 class slider(_Widget):
     _kind = 'slider'
@@ -3633,6 +3695,22 @@ class slider(_Widget):
             "min": self._min, "max": self._max, "step": self._step,
             "value": self._value, "length": self._length, "text": self._text,
         })
+
+    def _setting_property(name, cast):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            setattr(self, '_' + name, cast(value))
+            _add_command({"action": "widget_update", "id": self._id, name: getattr(self, '_' + name)})
+        return property(getter, setter)
+
+    # GlowScript: 만든 뒤에도 min·max·step·length를 바꿀 수 있다
+    min = _setting_property('min', float)
+    max = _setting_property('max', float)
+    step = _setting_property('step', float)
+    length = _setting_property('length', int)
+    del _setting_property
 
 
 class button(_Widget):
@@ -3679,11 +3757,29 @@ class radio(_Widget):
         self._name = str(name)
         self._radio_value = value
         self._checked = bool(checked)
-        super().__init__(value=value if checked else None, **kwargs)
+        super().__init__(value=(value if value is not None else self._text) if checked else None, **kwargs)
         self._emit_create({
             "text": self._text, "name": self._name,
             "radio_value": self._radio_value, "checked": self._checked,
         })
+
+    def _own_value(self):
+        return self._radio_value if self._radio_value is not None else self._text
+
+    @property
+    def checked(self):
+        """선택되었는지 (GlowScript와 같음). 화면에서 누르면 바뀌고, 같은 이름의 다른 라디오를 누르면 꺼진다."""
+        return self.value is not None and self.value == self._own_value()
+
+    @checked.setter
+    def checked(self, v):
+        self._checked = bool(v)
+        _widget_values[self._id] = self._own_value() if self._checked else None
+        if self._checked:
+            for other in list(_widget_instances.values()):
+                if other is not self and isinstance(other, radio) and other._name == self._name:
+                    _widget_values[other._id] = None
+        _add_command({"action": "widget_update", "id": self._id, "checked": self._checked})
 
 
 class menu(_Widget):
@@ -3846,7 +3942,7 @@ class _Camera:
         self._scene._add_command({"action": "scene", "property": "camera_follow", "value": obj_id})
 
 
-class _Scene(_VectorOwner):
+class _Scene(_VectorOwner, _JsUndefined):
     """씬 전역 제어 — VPython의 scene과 유사
     scene.background = color.black
     scene.range = 5         # 화면 짧은 변 방향으로 보이는 범위의 절반 (GlowScript와 같음)
@@ -6501,7 +6597,10 @@ async def _vpylab_run(source, filename='<student>', namespace=None):
     # 실행마다 필요한 함수만 담은 얇은 객체를 넣는다 (학생이 바꿔도 다음 실행에 남지 않는다)
     import types as _types
     scope[transform.RUNTIME_NAME] = _types.SimpleNamespace(maybe_await=transform.maybe_await,
-        sleep_dispatch=transform.make_sleep_dispatch(_standard_wait))
+        sleep_dispatch=transform.make_sleep_dispatch(_standard_wait),
+        # GlowScript 코드 호환 (student-code-transform.py가 조건 안의 대입·글자 잇기에 쓴다)
+        js_truthy=transform.js_truthy, assign_attr=transform.assign_attr, assign_item=transform.assign_item,
+        gs_add=transform.gs_add)
     try:
         result = eval(code, scope)
         if inspect.iscoroutine(result):

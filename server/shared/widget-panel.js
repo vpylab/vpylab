@@ -125,6 +125,13 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
             const v = cmd.radio_value ?? cmd.text;
             widgetRegistry.get(cmd.id).value = v;
             postWidgetValue(cmd.id, v);
+            // 같은 이름의 다른 라디오는 꺼진다 — Python의 .checked가 화면과 같도록 값도 비운다
+            for (const [otherId, other] of widgetRegistry) {
+              if (otherId !== cmd.id && other.kind === 'radio' && other.input?.name === inputEl.name && other.value != null) {
+                other.value = null;
+                postWidgetValue(otherId, null);
+              }
+            }
             postEvent({ name: 'widget', widget: cmd.id, value: v });
           }
         });
@@ -273,6 +280,25 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
     }
     if (cmd.text !== undefined && w.kind === 'button') {
       w.input.textContent = String(cmd.text);
+    } else if (cmd.text !== undefined && ['checkbox', 'radio', 'slider'].includes(w.kind)) {
+      // 체크박스·라디오·슬라이더 옆 글자 (GlowScript: .text를 바꿀 수 있다)
+      let label = w.el.querySelector('label');
+      if (!label && w.kind === 'slider') {
+        label = document.createElement('label');
+        label.htmlFor = 'vp_slider_' + cmd.id;
+        label.className = 'vp-slider-label';
+        w.el.insertBefore(label, w.el.firstChild);
+      }
+      if (label) label.textContent = String(cmd.text);
+    }
+    if (w.kind === 'slider' && w.input) {
+      for (const key of ['min', 'max', 'step']) {
+        if (cmd[key] !== undefined) w.input[key] = String(cmd[key]);
+      }
+      if (cmd.length !== undefined) w.input.style.width = `${cmd.length}px`;
+    }
+    if (cmd.checked !== undefined && w.kind === 'radio' && w.input) {
+      w.input.checked = Boolean(cmd.checked);
     }
     if (cmd.disabled !== undefined && w.input) {
       w.input.disabled = Boolean(cmd.disabled);

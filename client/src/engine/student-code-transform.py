@@ -63,6 +63,55 @@ async def maybe_await(value):
     return value
 
 
+def js_truthy(value):
+    """GlowScript(JavaScript)의 참·거짓: 0·빈 문자열·None·NaN만 거짓이고, 빈 리스트와 객체는 참이다."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, (int, float)):
+        return value == value and value != 0
+    if isinstance(value, str):
+        return value != ''
+    return True
+
+
+def assign_attr(target, name, value):
+    """조건 안의 대입 `if obj.attr = value:` — 대입한 값을 돌려준다(GlowScript와 같음)."""
+    setattr(target, name, value)
+    return value
+
+
+def assign_item(target, key, value):
+    """조건 안의 대입 `if seq[i] = value:` — 대입한 값을 돌려준다."""
+    target[key] = value
+    return value
+
+
+def _js_str(value):
+    """JavaScript가 문자열을 이을 때 쓰는 표기(리스트는 쉼표로 잇고, 정수 값 실수는 소수점 없이)."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    if isinstance(value, (list, tuple)):
+        return ','.join('' if item is None else _js_str(item) for item in value)
+    return str(value)
+
+
+def gs_add(left, right):
+    """GlowScript 코드의 `+`: 파이썬에서 되는 덧셈은 그대로 하고, 문자열과 다른 값을 더해 TypeError가 나면
+    GlowScript(JavaScript)처럼 글자로 이어 붙인다. 예: 'ab' + ['c', 'd'] → 'abc,d'"""
+    try:
+        return left + right
+    except TypeError:
+        if isinstance(left, str) or isinstance(right, str):
+            return _js_str(left) + _js_str(right)
+        raise
+
+
 def make_sleep_dispatch(wait):
     """가려진 이름의 실제 호출 대상을 보존하고, 표준 대기만 화면·이벤트 처리기에 연결한다."""
     builtin_sleep = time.sleep
@@ -919,7 +968,64 @@ def _repair_bare_global(source, error):
             f"{error.lineno}번 줄: 이름 없이 쓴 {code.strip()}은 GlowScript처럼 건너뜁니다. 바꿀 전역 변수 이름을 함께 쓰세요.")
 
 
-_SYNTAX_REPAIRS = (_repair_positional_after_keyword, _repair_bare_global)
+_CONDITION_ASSIGN = re.compile(r'^(?P<indent>[ \t]*)(?P<kw>if|elif|while)(?P<sp>[ \t]+)(?P<target>[^=#\n]+?)[ \t]*=(?!=)[ \t]*(?P<value>[^#\n]+?)[ \t]*:(?P<rest>[ \t]*(?:#.*)?)$')
+
+
+def _repair_condition_assignment(source, error):
+    """`if obj.color = vec(1,1,1):` — RapydScript는 조건 안의 =를 대입으로 읽고(대입한 값이 참인지 본다) 그대로 실행한다."""
+    if not error.lineno or "instead of '='" not in error.msg:
+        return None
+    lines = source.split('\n')
+    match = _CONDITION_ASSIGN.match(lines[error.lineno - 1]) if error.lineno <= len(lines) else None
+    if not match:
+        return None
+    try:
+        target = ast.parse(match['target'].strip(), mode='eval').body
+        ast.parse(match['value'].strip(), mode='eval')
+    except SyntaxError:
+        return None
+    value = f"({match['value'].strip()})"
+    if isinstance(target, ast.Name):
+        assigned = f"({target.id} := {value})"
+    elif isinstance(target, ast.Attribute):
+        assigned = f"{RUNTIME_NAME}.assign_attr({ast.unparse(target.value)}, {target.attr!r}, {value})"
+    elif isinstance(target, ast.Subscript):
+        assigned = f"{RUNTIME_NAME}.assign_item({ast.unparse(target.value)}, {ast.unparse(target.slice)}, {value})"
+    else:
+        return None
+    lines[error.lineno - 1] = (f"{match['indent']}{match['kw']}{match['sp']}{RUNTIME_NAME}.js_truthy({assigned}):{match['rest']}")
+    return ('\n'.join(lines),
+            f"{error.lineno}번 줄: 조건에 =를 하나만 썼습니다. 비교하려면 ==를 씁니다. "
+            "GlowScript는 이 값을 대입한 뒤 조건을 참으로 보고 실행했으므로 같은 결과가 나오도록 그대로 실행합니다.")
+
+
+def _repair_chained_keyword(source, error):
+    """f(color=color = vec(...)) — RapydScript는 color에 값을 대입하고 그 값을 인자로 넘긴다."""
+    if not error.lineno or not error.msg.startswith('invalid syntax'):
+        return None
+    starts = _line_starts(source)
+    position = starts[error.lineno - 1] + max(0, (error.offset or 1) - 1)
+    tokens = _safe_tokens(source)
+    call = _enclosing_call(source, tokens, position)
+    if call is None:
+        return None
+    absolute = lambda pos: starts[pos[0] - 1] + pos[1]
+    for first, last in _split_args(tokens, *call):
+        toks = tokens[first:last + 1]
+        if (len(toks) >= 5 and toks[0].type == tokenize.NAME and toks[1].string == '='
+                and toks[2].type == tokenize.NAME and toks[3].string == '='
+                and absolute(toks[0].start) <= position <= absolute(toks[-1].end)):
+            rest = source[absolute(toks[4].start):absolute(toks[-1].end)]
+            fixed = f"{toks[0].string}=({toks[2].string} := {rest})"
+            begin, end = absolute(toks[0].start), absolute(toks[-1].end)
+            missing = source.count('\n', begin, end) - fixed.count('\n')
+            return (source[:begin] + fixed + '\n' * max(0, missing) + source[end:],
+                    f"{error.lineno}번 줄: {toks[0].string}={toks[2].string} = 처럼 =를 두 번 썼습니다. "
+                    f"GlowScript처럼 {toks[2].string}에 값을 넣고 그 값을 {toks[0].string}=로 넘깁니다.")
+    return None
+
+
+_SYNTAX_REPAIRS = (_repair_positional_after_keyword, _repair_bare_global, _repair_condition_assignment, _repair_chained_keyword)
 
 
 def _parse_tolerant(source, filename):
@@ -961,11 +1067,42 @@ class _RepeatedKeywords(ast.NodeTransformer):
         return node
 
 
+class _GlowScriptAdd(ast.NodeTransformer):
+    """GlowScript 표식이 있는 코드에서 글자와 다른 값을 더하는 `+`(예: label.text + keysdown())를
+    GlowScript(JavaScript)처럼 글자로 잇는다. 글자가 들어갈 수 있는 덧셈만 바꾸므로 숫자·벡터 계산은 그대로다."""
+    TEXT_ATTRS = frozenset({'text', 'caption', 'title'})
+
+    def _texty(self, node):
+        return ((isinstance(node, ast.Constant) and isinstance(node.value, str)) or isinstance(node, ast.JoinedStr)
+                or (isinstance(node, ast.Attribute) and node.attr in self.TEXT_ATTRS)
+                or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'str'))
+
+    def _call(self, left, right, like):
+        call = ast.Call(func=ast.Attribute(value=ast.Name(id=RUNTIME_NAME, ctx=ast.Load()), attr='gs_add', ctx=ast.Load()),
+                        args=[left, right], keywords=[])
+        return ast.copy_location(call, like)
+
+    def visit_BinOp(self, node):
+        self.generic_visit(node)
+        if isinstance(node.op, ast.Add) and (self._texty(node.left) or self._texty(node.right)):
+            return self._call(node.left, node.right, node)
+        return node
+
+    def visit_AugAssign(self, node):
+        self.generic_visit(node)
+        if (isinstance(node.op, ast.Add) and isinstance(node.target, ast.Attribute) and node.target.attr in self.TEXT_ATTRS):
+            load = ast.Attribute(value=node.target.value, attr=node.target.attr, ctx=ast.Load())
+            return ast.copy_location(ast.Assign(targets=[node.target], value=self._call(load, node.value, node)), node)
+        return node
+
+
 def parse_student_code(source, filename='<student>'):
     """GlowScript 표식 줄을 지우고, GlowScript가 받아들이는 쓰기를 고쳐 파싱한다. (트리, 경고 목록)"""
-    source, _ = strip_glowscript_header(source)
+    source, is_glowscript = strip_glowscript_header(source)
     tree, warnings = _parse_tolerant(source, filename)
     tree = _RepeatedKeywords(warnings).visit(tree)
+    if is_glowscript:
+        tree = _GlowScriptAdd().visit(tree)
     return tree, warnings
 
 
