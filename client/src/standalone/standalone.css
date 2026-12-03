@@ -1,0 +1,28 @@
+/* 내려받은 HTML의 화면. 3D 화면·위젯·제목은 편집기의 Viewport3D가 그리고, 여기는 바깥 틀만 둔다. */
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--color-bg-primary, #0f172a); color: var(--color-text-primary, #e6edf3); }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+#vpylab-root { position: fixed; inset: 0; }
+.vpylab-standalone { position: absolute; inset: 0; --vpylab-title-top: 1.9rem; }
+.vpylab-standalone-stage { position: absolute; inset: 0; }
+
+#info { position: fixed; top: 8px; left: 12px; font-size: 12px; opacity: 0.6; z-index: 40; color: var(--color-text-secondary, #8b949e); max-width: 60%; pointer-events: auto; }
+#info a { color: #58a6ff; text-decoration: none; }
+
+.vpylab-standalone-start { position: absolute; inset: 0; z-index: 60; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: rgba(13, 17, 23, 0.72); }
+.vpylab-standalone-start button { display: flex; flex-direction: column; align-items: center; gap: 10px; background: transparent; border: 0; color: #e6edf3; cursor: pointer; font-size: 16px; min-height: 44px; }
+.vpylab-standalone-start-icon { width: 72px; height: 72px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 28px; background: linear-gradient(135deg, #6C5CE7, #00CEC9); color: #fff; padding-left: 4px; }
+.vpylab-standalone-loading-text { font-size: 12px; color: #8b949e; }
+
+#loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: #0d1117; color: #e6edf3; z-index: 50; font-size: 14px; }
+#loading .bar { width: 200px; height: 4px; background: #30363d; border-radius: 9999px; overflow: hidden; }
+#loading .fill { height: 100%; background: linear-gradient(90deg, #6C5CE7, #00CEC9); transition: width 0.3s; }
+#loading.done { opacity: 0; pointer-events: none; transition: opacity 0.5s; }
+
+.vpylab-standalone-action { position: absolute; right: 8px; bottom: 8px; min-height: 44px; z-index: 45; padding: 0 14px; border-radius: 8px; border: 1px solid #30363d; background: rgba(22, 27, 34, 0.92); color: #e6edf3; font-size: 13px; cursor: pointer; }
+.vpylab-standalone-action:disabled { opacity: 0.5; cursor: default; }
+
+#console { position: absolute; bottom: 0; left: 0; right: 0; max-height: 150px; overflow-y: auto; background: rgba(13, 17, 23, 0.9); padding: 8px 150px 8px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #c9d1d9; z-index: 44; display: none; user-select: text; -webkit-user-select: text; }
+#console.visible { display: block; }
+#console .line { white-space: pre-wrap; word-break: break-word; }
+#console .line.--error { color: #ff7b72; }
+#console .line.--warning { color: #e3b341; }

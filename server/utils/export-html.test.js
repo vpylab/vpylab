@@ -1,37 +1,66 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { generateStandaloneHTML } from './export-html.js';
-import { generateStandaloneHTML as generateShared } from './standalone-template.js';
-import { createPackageImportTools } from '../shared/package-imports.js';
+import { generateStandaloneHTML as generateShared, STANDALONE_CSP } from './standalone-template.js';
+import { standaloneRuntime } from '../shared/standalone-runtime.generated.js';
 import course from '../../client/src/data/light-sound-course.js';
 
-const widgetCss = readFileSync(new URL('../shared/widgets/panel.css', import.meta.url), 'utf8');
-const editorTransform = readFileSync(new URL('../../client/src/engine/student-code-transform.py', import.meta.url), 'utf8');
-const embeddedTransform = page => {
-  const expression = page.match(/const transformSrc = decodeURIComponent\(escape\(atob\('[A-Za-z0-9+/=]+'\)\)\);/);
-  assert(expression);
-  return runInNewContext(`${expression[0]}\ntransformSrc`, { atob });
-};
+const engineFile = name => readFileSync(new URL('../../client/src/engine/' + name, import.meta.url), 'utf8');
+const sha = text => createHash('sha256').update(text).digest('hex');
+const editorTransform = engineFile('student-code-transform.py');
 
-function requirePython(t) {
-  if (!spawnSync('python3', ['--version']).error) return true;
-  assert(!process.env.CI, 'CI에는 Python 실행 환경이 필요합니다.');
-  t.skip('Python 실행 환경 없음');
-  return false;
+/** HTML 안의 일반 스크립트(코드·설정)를 실행해 작품 코드와 그림 목록을 꺼낸다 */
+function pageConfig(html) {
+  const script = html.match(/<script>\s*(const code = [\s\S]*?)<\/script>/);
+  assert(script, '코드를 담은 스크립트가 없습니다');
+  const window = {};
+  runInNewContext(script[1], { window, atob, escape, decodeURIComponent });
+  return window;
 }
+
 test('서버에 패키징한 학생 코드 변환기는 편집기와 같은 원본이다', () => {
   assert.equal(readFileSync(new URL('./student-code-transform.py', import.meta.url), 'utf8'), editorTransform);
 });
 
-test('서버와 브라우저의 공유 HTML은 같은 템플릿과 변환기를 사용한다', () => {
+test('내려받는 HTML의 실행기는 편집기와 같은 파이썬 엔진·Worker로 만든 것이다 (다르면 npm --prefix client run build:standalone)', () => {
+  for (const name of ['vpython-api.py', 'student-code-transform.py', 'physical-kit.py', 'pyodide-worker.js']) {
+    assert.equal(standaloneRuntime.sources[name], sha(engineFile(name)), `${name}이 바뀌었습니다. 실행기를 다시 빌드하세요.`);
+  }
+  const three = JSON.parse(readFileSync(new URL('../../client/node_modules/three/package.json', import.meta.url), 'utf8'));
+  assert.equal(standaloneRuntime.threeVersion, three.version);
+  // 사이트 안의 파일 주소를 쓰지 않는다(내려받은 파일은 file:// 이나 다른 사이트에서 열린다).
+  assert(standaloneRuntime.script.includes('globalThis.__VPYLAB_CREATE_WORKER__()'));
+  for (const sitePath of ['pyodide-worker.js?', '/silent.wav', 'assets/planets/', 'felt-quiet.mp3']) {
+    assert(!standaloneRuntime.script.includes(sitePath), sitePath);
+  }
+});
+
+test('서버와 브라우저의 공유 HTML은 같은 템플릿과 실행기를 사용한다', () => {
   const code = course.lessons[0].code;
   const options = { repoUrl: 'https://github.com/example/test', openInVpylabUrl: 'https://vpylab.vercel.app/sandbox' };
-  assert.equal(generateStandaloneHTML(code, '소리 검증', options), generateShared(code, '소리 검증', options, editorTransform, [], {}, widgetCss));
+  assert.equal(generateStandaloneHTML(code, '소리 검증', options), generateShared(code, '소리 검증', options));
+  assert(generateStandaloneHTML(code).includes(standaloneRuntime.script));
+});
+
+test('학생 코드는 어떤 글자든 그대로 다시 꺼낼 수 있다 (편집기에서 다시 열기)', () => {
+  const code = 'print("</script><script>alert(1)</script>")\n# \\ ` ${value} 한글   끝\n';
+  const page = generateStandaloneHTML(code, '검증');
+  assert.equal(pageConfig(page).__VPYLAB_STANDALONE__.code, code);
+  assert.equal((page.match(/<\/script>/g) || []).length, 3);
+});
+
+test('제목과 링크는 HTML로 해석되지 않는다', () => {
+  const page = generateStandaloneHTML('', '<img src=x onerror=alert(1)>', { openInVpylabUrl: '"><script>alert(1)</script>', repoUrl: 'javascript:"x"' });
+  assert(!page.includes('<img src=x'));
+  assert(page.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert(!page.includes('"><script>alert(1)'));
+  assert.equal(pageConfig(page).__VPYLAB_STANDALONE__.title, '<img src=x onerror=alert(1)>');
 });
 
 test('서버만 배포해도 사용한 사진과 출처가 HTML에 포함된다', () => {
@@ -40,43 +69,43 @@ test('서버만 배포해도 사용한 사진과 출처가 HTML에 포함된다'
   assert.equal((earth.match(/data:image\/jpeg;base64,/g) || []).length, 1);
   assert.match(earth, /Earth day map · three-globe/);
   const dark = generateStandaloneHTML('sphere(texture=textures.earth_dark)');
-  const maps = html => JSON.parse(html.match(/const planetMaps = (\{.*\});/)[1]);
   for (const [html, name] of [[earth, 'earth'], [dark, 'earth_dark']]) {
     const bytes = readFileSync(new URL('../../client/src/assets/planets/' + name + '.jpg', import.meta.url), 'base64');
-    assert.deepEqual(Object.keys(maps(html)), [name]);
-    assert.equal(maps(html)[name] === 'data:image/jpeg;base64,' + bytes, true);
+    const { planets } = pageConfig(html).__VPYLAB_ASSETS__;
+    assert.deepEqual([...Object.keys(planets)], [name]);
+    assert.equal(planets[name] === 'data:image/jpeg;base64,' + bytes, true);
   }
   assert.match(dark, /Reto Stöckli, NASA Earth Observatory/);
   assert.equal((alias.match(/data:image\/jpeg;base64,/g) || []).length, 6);
+  assert.equal(generateStandaloneHTML('sphere()').includes('data:image/jpeg;base64,'), false);
 });
 
-test('HTML에 삽입한 변환기는 백슬래시·백틱·템플릿·script 종료 문자열도 보존한다', () => {
-  const transform = editorTransform + '\n# \\ ` ${value} </script> 한글\n';
-  assert.equal(embeddedTransform(generateShared('', '검증', {}, transform)), transform);
+test('펠트 피아노 녹음은 작품이 felt를 쓸 때만 싣는다', () => {
+  assert.equal(pageConfig(generateStandaloneHTML('play_note("C4")')).__VPYLAB_ASSETS__.felt.length, 0);
+  const felt = pageConfig(generateStandaloneHTML('play_note("C4", type="felt")')).__VPYLAB_ASSETS__.felt;
+  assert.equal(felt.length, 2);
+  assert(felt.every(uri => uri.startsWith('data:audio/mpeg;base64,')));
 });
 
-test('내려받은 HTML은 편집기와 같은 규칙으로 import한 패키지를 설치한다', () => {
-  const page = generateStandaloneHTML('import segno\nimport numpi\nprint(segno.__name__)');
-  // 공용 규칙을 그대로 싣고, 예전의 고정 목록(numpy 등 다섯 개)은 남아 있지 않다.
-  assert(page.includes(`const packageImports = (${createPackageImportTools.toString()})();`));
-  assert(!page.includes('needsPackages'));
-  // 설치는 VPython API·학생 코드보다 먼저, 결과는 화면의 출력 창(logToConsole)으로 보낸다.
-  const install = page.indexOf('await packageImports.installImportedPackages(pyodide, code, logToConsole);');
-  assert(install > 0);
-  assert(install < page.indexOf('await pyodide.runPythonAsync(vpythonApi);'));
-  assert(install < page.indexOf('await pyodide.runPythonAsync(runner);'));
-  // 이 HTML의 CSP가 PyPI 요청을 허용한다(micropip이 pypi.org에서 정보를, files.pythonhosted.org에서 파일을 받는다).
+test('보안 정책: 그림은 https만 더 받고, 연결은 CDN·PyPI로 제한한다', () => {
+  const page = generateStandaloneHTML('import segno\nbox(texture="https://example.com/a.png")');
   const csp = page.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)[1];
-  const connect = csp.split(';').map(part => part.trim()).find(part => part.startsWith('connect-src'));
-  for (const origin of ['https://cdn.jsdelivr.net', 'https://unpkg.com', 'https://pypi.org', 'https://files.pythonhosted.org']) {
-    assert(connect.split(/\s+/).includes(origin), origin);
-  }
+  assert.equal(csp, STANDALONE_CSP);
+  const directive = name => csp.split(';').map(part => part.trim()).find(part => part.startsWith(name + ' ')).split(/\s+/).slice(1);
+  assert.deepEqual(directive('img-src'), ['blob:', 'data:', 'https:']);
+  assert.deepEqual(directive('default-src'), ["'none'"]);
+  // micropip이 pypi.org에서 정보를, files.pythonhosted.org에서 파일을 받는다. Pyodide·three.js는 CDN.
+  assert.deepEqual(directive('connect-src').filter(origin => origin.startsWith('https:')),
+    ['https://cdn.jsdelivr.net', 'https://unpkg.com', 'https://pypi.org', 'https://files.pythonhosted.org']);
+  assert.deepEqual(directive('worker-src'), ['blob:']);
 });
 
-test('내려받은 HTML의 모듈 스크립트는 문법 검사(node --check)를 통과한다', () => {
+test('내려받은 HTML의 모듈 스크립트는 문법 검사(node --check)를 통과하고 고정 버전 three.js를 쓴다', () => {
   const page = generateStandaloneHTML('import segno\nimport numpi');
   const scripts = [...page.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)];
   assert.equal(scripts.length, 1);
+  const map = JSON.parse(page.match(/<script type="importmap">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(map.imports.three, `https://cdn.jsdelivr.net/npm/three@${standaloneRuntime.threeVersion}/build/three.module.js`);
   const dir = mkdtempSync(join(tmpdir(), 'vpylab-export-'));
   try {
     const file = join(dir, 'page.mjs');
@@ -86,143 +115,4 @@ test('내려받은 HTML의 모듈 스크립트는 문법 검사(node --check)를
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('HTML의 실제 JavaScript가 넘기는 Python 실행 문자열과 콘솔 줄바꿈이 유효하다', t => {
-  if (!requirePython(t)) return;
-  const page = generateStandaloneHTML(course.lessons[0].code);
-  const runner = page.match(/const runner = \[[\s\S]*?\]\.join\([^;]*\);/);
-  assert(runner);
-  const actualRunner = runInNewContext(`${runner[0]}\nrunner`);
-  const consoleExpression = [...page.matchAll(/await pyodide\.runPythonAsync\((`[\s\S]*?`)\);/g)]
-    .find(match => match[1].includes('class _ConsoleWriter:'));
-  assert(consoleExpression);
-  const actualConsole = runInNewContext(consoleExpression[1]);
-  const verify = `import sys, json, ast
-payload = json.load(sys.stdin)
-compile(payload['runner'], '<html-runner>', 'exec', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
-original = sys.stdout
-lines = []
-namespace = {'_js_log': lines.append}
-exec(payload['console'], namespace)
-print('첫 줄')
-print('둘째 줄')
-sys.stdout.flush()
-sys.stdout = original
-print(json.dumps(lines, ensure_ascii=False))
-`;
-  const result = spawnSync('python3', ['-I', '-c', verify], {
-    input: JSON.stringify({ runner: actualRunner, console: actualConsole }), encoding: 'utf8', timeout: 15000,
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), ['첫 줄', '둘째 줄']);
-});
-
-test('서버가 생성한 Pages HTML에서 한국어·영어 대기형 소리가 실제 발생한다', t => {
-  if (!requirePython(t)) return;
-  const page = generateStandaloneHTML(course.lessons[0].code);
-  const api = page.match(/const vpythonApi = (`[\s\S]*?`);/);
-  assert(api);
-  const runner = page.match(/const runner = \[[\s\S]*?\]\.join\([^;]*\);/);
-  assert(runner);
-  const moduleSetup = [...page.matchAll(/await pyodide\.runPythonAsync\((`[\s\S]*?`)\);/g)]
-    .find(match => match[1].includes('vpython_module ='));
-  assert(moduleSetup);
-  const transform = embeddedTransform(page);
-  assert.equal(transform, editorTransform);
-  // 별도 학생 실행 헬퍼 대신 HTML의 모듈 등록·runner·변환기를 그대로 실행합니다.
-  const verify = `import asyncio, ast, json, sys
-payload = json.loads(sys.stdin.readline())
-original_sleep = asyncio.sleep
-async def fast_sleep(seconds, result=None):
-    await original_sleep(0)
-    return result
-asyncio.sleep = fast_sleep
-results = []
-for job in payload['jobs']:
-    commands = []
-    namespace = {'__name__': '__export_api__', '__vpylab_source__': job['code'],
-        '__vpylab_transform_source__': payload['transform'],
-        '_js_process_batch': lambda message: commands.extend(json.loads(message)['commands'])}
-    error = None
-    try:
-        exec(compile(payload['api'], '<html-api>', 'exec'), namespace)
-        exec(compile(payload['moduleSetup'], '<html-module>', 'exec'), namespace)
-        compiled = compile(payload['runner'], '<html-runner>', 'exec', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
-        asyncio.run(eval(compiled, namespace))
-        namespace['_send_commands']()
-    except Exception as exc:
-        error = f'{type(exc).__name__}: {exc}'
-    results.append({'id': job['id'], 'error': error, 'commands': commands})
-print(json.dumps(results, ensure_ascii=False))
-`;
-  const result = spawnSync('python3', ['-I', '-c', verify], {
-    input: JSON.stringify({ api: runInNewContext(api[1]), transform,
-      runner: runInNewContext(`${runner[0]}\nrunner`), moduleSetup: runInNewContext(moduleSetup[1]),
-      jobs: [...course.lessons.map(lesson => ({ id: lesson.id, code: lesson.code })), {id:'english-wait', code:'from vpython import *\nplay_note_and_wait("C4", 0.2)'}] }) + '\n',
-    encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert(!result.stderr.includes('was never awaited'), result.stderr);
-  const jobs = JSON.parse(result.stdout.trim().split('\n').at(-1));
-  assert.equal(jobs.length, 9);
-  for (const job of jobs) assert.equal(job.error, null, JSON.stringify(job));
-  assert(jobs[0].commands.some(command => command.action === 'sound'));
-  assert(jobs.at(-1).commands.some(command => command.action === 'sound' && command.name === 'C4'));
-});
-
-test('공유 HTML의 위치 벡터는 입력을 공유하지 않고 저장한 참조의 연속 수정도 화면 명령으로 보낸다', t => {
-  if (!requirePython(t)) return;
-  const expression = generateStandaloneHTML('').match(/const vpythonApi = (`[\s\S]*?`);/);
-  assert(expression);
-  const verify = `import sys, json
-commands=[]
-namespace={'_js_process_batch':lambda message:commands.extend(json.loads(message)['commands']),
- '_js_compound_bounds':lambda ids:json.dumps({'center':[0,0,0],'size':[1,1,1]})}
-exec(json.load(sys.stdin)['api'],namespace)
-exec('''
-origin=vector(3,0,0)
-a=compound([sphere()],pos=origin)
-b=compound([sphere()],pos=origin)
-anchored=compound([sphere()],origin=origin)
-anchored.pos.x+=1
-origin.x=9
-assert anchored.pos==vector(4,0,0)
-assert a.pos.x==3 and b.pos.x==3
-p=a.pos
-p.x=1
-p.y=2
-assert a.pos==vector(1,2,0)
-a.pos=vector(7,8,9)
-p.z=6
-assert a.pos==vector(7,8,9)
-a.color=a.pos
-old_color=a.color
-a.color=vector(1,0,0)
-old_color.z=0.25
-assert a.color==vector(1,0,0) and a.pos==vector(7,8,9)
-s=sphere(pos=origin)
-q=s.pos
-q.x=4
-q.y=5
-assert s.pos==vector(4,5,0) and origin==vector(9,0,0)
-s.color=s.pos
-q.y=0.5
-assert s.color==vector(4,5,0)
-s.color.z=0.25
-assert s.pos==vector(4,0.5,0)
-_send_commands()
-''',namespace)
-anchored_commands=[c for c in commands if c.get('id')==namespace['anchored']._id]
-assert anchored_commands[0]['center']==anchored_commands[0]['pos']==[3,0,0]
-assert anchored_commands[-1]['pos']==[4,0,0]
-assert [c for c in commands if c.get('id')==namespace['a']._id and 'pos' in c and c['action']=='update'][-1]['pos']==[7,8,9]
-assert [c['color'] for c in commands if c.get('id')==namespace['a']._id and c['action']=='update' and 'color' in c]==[[7,8,9],[1,0,0]]
-assert [c for c in commands if c.get('id')==namespace['s']._id and c['action']=='update'][-2:]==[
- {'action':'update','id':namespace['s']._id,'pos':[4,0.5,0]},
- {'action':'update','id':namespace['s']._id,'color':[4,5,0.25]}]
-print('POSITION_REFERENCES_OK')
-`;
-  const result=spawnSync('python3',['-I','-c',verify],{input:JSON.stringify({api:runInNewContext(expression[1])}),encoding:'utf8',timeout:15000});
-  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/POSITION_REFERENCES_OK/);
 });
