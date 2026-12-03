@@ -75,6 +75,11 @@ Existing add-ons were not all written to this rule. Bringing them in line is wel
   - Stored data: nothing on a server. The `gallery-data` branch gains `forge.json` (module recipes from approved repositories, with GitHub usernames) and `forge-pending.json`.
   - The list carries recipes, not code. The app rebuilds the Python code from a recipe that passed the Forge's validator, so a hand-edited file in a student's repository does not run in another student's browser.
 
+- **2026-12-03, downloaded HTML runs the editor's engine and may show https images** (`server/utils/standalone-template.js`, `server/shared/standalone-runtime.generated.js`, `client/src/standalone/`). This is a bug fix to the core, not a new feature: the downloaded file had its own, older copy of the Python API and renderer, so many programs that run in the editor (GlowScript code using `canvas`, `wtext`, `shapes`, `clock`, `input()`, …) failed only in the download. The file now carries the editor's worker, `vpython-api.py`, converter and renderer.
+  - Network origins: the page's `img-src` adds `https:` (http stays blocked). Student programs often use internet image URLs as `texture=` (88 of 288 checked student works); the editor already allowed them. Images load with `crossOrigin='anonymous'`, so only hosts that allow use on other sites (CORS) are shown; for the others the output panel says so. `connect-src` stays limited to the Pyodide/three.js CDNs and PyPI (plus `data:`, to read the embedded piano samples). The Python worker keeps the editor's network guard.
+  - Permissions and stored data: none added. The page keeps its settings in memory only (no `localStorage`).
+  - Size: a downloaded file grows from about 0.29 MB to about 0.84 MB (the engine and its Python sources); three.js is still loaded from the pinned CDN instead of being bundled (+0.7 MB).
+
 ## How to propose a feature anyway
 
 Open an issue with: the classroom problem it solves, why it cannot wait, how it meets the add-on rule, and how you would know it helped students. The maintainer decides. The default answer during the freeze is "later".
@@ -155,6 +160,10 @@ VPyLab은 **학생이 브라우저에서 파이썬을 작성하면 3D 도형과 
   - 외부 주소와 권한: 더한 것이 없습니다. 앱은 `https://raw.githubusercontent.com`의 정적 파일 하나를 읽습니다. 공개 등록은 공개 저장소 `<아이디>/vpylab-forge`를 만들고 파일을 올리며, GitHub 애드온이 이미 요청하는 `public_repo`로 동작합니다.
   - 보관 데이터: 서버에 보관하는 것이 없습니다. `gallery-data` 브랜치에 `forge.json`(승인된 저장소의 모듈 레시피와 GitHub 아이디)과 `forge-pending.json`이 더해집니다.
   - 목록에는 코드가 아니라 레시피를 싣습니다. 앱이 대장간의 검사기를 통과한 레시피에서 파이썬 코드를 다시 만들므로, 학생이 저장소의 파일을 손으로 고쳐도 다른 학생의 브라우저에서 실행되지 않습니다.
+- **2026-12-03, 내려받은 HTML이 편집기 엔진으로 돌고 https 그림을 보일 수 있음** (`server/utils/standalone-template.js`, `server/shared/standalone-runtime.generated.js`, `client/src/standalone/`). 새 기능이 아니라 핵심의 버그 수정입니다. 내려받은 파일에는 파이썬 API와 렌더러의 오래된 사본이 따로 있어서, 편집기에서 도는 많은 프로그램(`canvas`, `wtext`, `shapes`, `clock`, `input()` 등을 쓰는 GlowScript 코드)이 내려받은 파일에서만 멈췄습니다. 이제 파일에 편집기의 Worker, `vpython-api.py`, 변환기, 렌더러를 그대로 싣습니다.
+  - 외부 주소: 페이지 `img-src`에 `https:`를 더합니다(http는 계속 막음). 학생 작품은 인터넷 그림 주소를 `texture=`로 자주 씁니다(확인한 학생 작품 288개 중 88개). 편집기는 이미 허용했습니다. 그림은 `crossOrigin='anonymous'`로 받으므로 다른 사이트에서 쓰는 것을 허용한(CORS) 곳만 보이고, 나머지는 출력 창에 알립니다. `connect-src`는 Pyodide·three.js CDN과 PyPI(그리고 파일에 실은 피아노 녹음을 읽는 `data:`)로 그대로 제한합니다. 파이썬 Worker는 편집기와 같은 네트워크 차단을 유지합니다.
+  - 권한·저장 데이터: 더하지 않습니다. 페이지 설정은 메모리에만 둡니다(`localStorage`를 쓰지 않음).
+  - 크기: 내려받은 파일이 약 0.29MB에서 약 0.84MB로 커집니다(엔진과 파이썬 소스). three.js는 묶지 않고 지금처럼 고정 버전 CDN에서 받습니다(묶으면 0.7MB 더).
 
 ### 그래도 기능을 제안하려면
 
