@@ -63,6 +63,7 @@ def _current_run_id():
 
 
 _compat_warned = set()
+_glowscript_defaults = False   # 이번 실행이 GlowScript 표식 줄로 시작하는 코드인지
 
 
 def _compat_warning(text):
@@ -924,27 +925,111 @@ class _AxisLength:
         self.axis = direction * float(value)
 
 
-class _RadiusSize:
-    """반지름이 있는 축 객체(cylinder, cone)의 size — vector(length, 2*radius, 2*radius) (GlowScript 호환)"""
+class _AxialRound(_AxisLength):
+    """cylinder·cone: GlowScript처럼 size = (길이, 지름y, 지름z). 지름 두 개가 다르면 단면이 타원이 된다.
+    radius는 size.y의 절반이고, radius를 바꾸면 두 지름이 같아진다. axis의 길이가 곧 size.x다."""
+
+    def _init_axial(self, kwargs):
+        self._axis = vector(1, 0, 0)
+        self._radius = 1.0
+        self._radius_z = 1.0
+        self._up = _coerce_vector(kwargs.pop('up', None), vector(0, 1, 0))
+        # GlowScript처럼 쓴 순서대로 적용한다(나중에 쓴 값이 이긴다)
+        for key in [k for k in kwargs if k in ('axis', 'size', 'length', 'radius')]:
+            value = kwargs.pop(key)
+            if key == 'axis':
+                self._axis = _coerce_vector(value, vector(1, 0, 0))
+            elif key == 'size':
+                size = _coerce_vector(value, vector(1, 2, 2))
+                self._axis = self._axis_direction() * size.x
+                self._radius, self._radius_z = size.y / 2, size.z / 2
+            elif key == 'length':
+                self._axis = self._axis_direction() * float(value)
+            else:
+                self._radius = self._radius_z = value
+        return {'radius': self._radius, 'axis': self._axis.to_list(), 'up': self._up.to_list(),
+                **({} if self._radius == self._radius_z else {'shape_size': self.size.to_list()})}
+
+    def _axis_direction(self):
+        return self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
+
+    def _send_shape(self):
+        _add_command({"action": "update", "id": self._id, "radius": self._radius, "axis": self._axis.to_list(),
+                      "shape_size": None if self._radius == self._radius_z else self.size.to_list()})
+
+    @property
+    def radius(self):
+        return self._radius
+
+    @radius.setter
+    def radius(self, value):
+        round_before = self._radius == self._radius_z
+        self._radius = self._radius_z = value
+        if round_before:
+            _add_command({"action": "update", "id": self._id, "radius": value})
+        else:
+            self._send_shape()
+
+    @property
+    def axis(self):
+        return self._axis
+
+    @axis.setter
+    def axis(self, value):
+        self._axis = _coerce_vector(value, vector(1, 0, 0))
+        _add_command({"action": "update", "id": self._id, "axis": self._axis.to_list()})
+
+    @property
+    def up(self):
+        return self._up
+
+    @up.setter
+    def up(self, value):
+        self._up = _coerce_vector(value, vector(0, 1, 0))
+        _add_command({"action": "update", "id": self._id, "up": self._up.to_list()})
 
     @property
     def size(self):
-        return vector(self._axis.mag, 2 * self._radius, 2 * self._radius)
+        # 성분 대입(c.size.x = 3)이 화면에 반영되도록 소유자를 기록한 벡터를 돌려준다
+        self._size = vector(self._axis.mag, 2 * self._radius, 2 * self._radius_z)
+        return self._size
 
     @size.setter
     def size(self, value):
         value = _coerce_vector(value, vector(1, 2, 2))
-        self.length = value.x
-        self.radius = value.y / 2
+        self._axis = self._axis_direction() * value.x
+        self._radius, self._radius_z = value.y / 2, value.z / 2
+        self._send_shape()
+
+    def _clone_kwargs(self):
+        return {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'size': self.size, 'up': self._up.clone()}
 
 
 # === 구체적 3D 객체 ===
 class sphere(_GObject):
+    """구. GlowScript처럼 size(가로·세로·깊이 지름)를 갖고, 세 값이 다르면 타원 모양이 된다.
+    radius는 size.y의 절반이며, radius를 바꾸면 size가 (2r, 2r, 2r)이 된다."""
+
     def __init__(self, **kwargs):
-        self._radius = kwargs.pop('radius', 1.0)
+        # radius와 size를 함께 주면 GlowScript처럼 나중에 쓴 값이 이긴다
+        self._size = vector(2, 2, 2)
+        for key in [k for k in kwargs if k in ('radius', 'size')]:
+            value = kwargs.pop(key)
+            if key == 'radius':
+                self._size = vector(2 * value, 2 * value, 2 * value)
+            else:
+                self._size = _coerce_vector(value, vector(2, 2, 2))
         self._axis = _coerce_vector(kwargs.get('axis'), vector(1, 0, 0))
         self._up = _coerce_vector(kwargs.get('up'), vector(0, 1, 0))
-        super().__init__('sphere', radius=self._radius, **kwargs)
+        extra = {} if self._is_round() else {'shape_size': self._size.to_list()}
+        super().__init__('sphere', radius=self._size.y / 2, **extra, **kwargs)
+
+    def _is_round(self):
+        return self._size.x == self._size.y == self._size.z
+
+    def _send_size(self):
+        _add_command({"action": "update", "id": self._id, "radius": self._size.y / 2,
+                      "shape_size": None if self._is_round() else self._size.to_list()})
 
     @property
     def axis(self):
@@ -966,26 +1051,25 @@ class sphere(_GObject):
 
     @property
     def radius(self):
-        return self._radius
+        return self._size.y / 2
 
     @radius.setter
     def radius(self, value):
-        self._radius = value
-        _add_command({"action": "update", "id": self._id, "radius": value})
+        self._size = vector(2 * value, 2 * value, 2 * value)
+        self._send_size()
 
     @property
     def size(self):
-        """지름 벡터 vector(2r, 2r, 2r) (GlowScript 호환). 대입하면 x 성분의 절반이 반지름이 된다."""
-        d = 2 * self._radius
-        return vector(d, d, d)
+        """지름 벡터 (GlowScript와 같음). 성분이 다르면 타원 모양의 구가 된다."""
+        return self._size
 
     @size.setter
     def size(self, value):
-        value = _coerce_vector(value, vector(2, 2, 2))
-        self.radius = value.x / 2
+        self._size = _coerce_vector(value, vector(2, 2, 2))
+        self._send_size()
 
     def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'radius': self._radius, 'axis': self.axis.clone(), 'up': self.up.clone()}
+        return {**super()._clone_kwargs(), 'size': self._size.clone(), 'axis': self.axis.clone(), 'up': self.up.clone()}
 
 
 simple_sphere = sphere   # GlowScript의 삼각형 수가 적은 구 — 같은 구로 그린다
@@ -1122,47 +1206,49 @@ class box(_GObject):
         }
 
 
-class cylinder(_AxisLength, _RadiusSize, _GObject):
+class cylinder(_AxialRound, _GObject):
     def __init__(self, **kwargs):
-        self._radius = kwargs.pop('radius', 1.0)
-        self._axis = kwargs.pop('axis', vector(1, 0, 0))
-        length_arg = kwargs.pop('length', None)
-        if length_arg is not None:
-            direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
-            self._axis = direction * float(length_arg)
-        super().__init__('cylinder', radius=self._radius, axis=self._axis.to_list(), **kwargs)
-
-    @property
-    def radius(self):
-        return self._radius
-
-    @radius.setter
-    def radius(self, value):
-        self._radius = value
-        _add_command({"action": "update", "id": self._id, "radius": value})
-
-    @property
-    def axis(self):
-        return self._axis
-
-    @axis.setter
-    def axis(self, value):
-        self._axis = value
-        _add_command({"action": "update", "id": self._id, "axis": value.to_list()})
-
-    def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'radius': self._radius, 'axis': self._axis.clone()}
+        shape = self._init_axial(kwargs)
+        super().__init__('cylinder', **shape, **kwargs)
 
 
 class arrow(_AxisLength, _GObject):
+    """화살표. GlowScript처럼 shaftwidth·headwidth·headlength를 주지 않으면(0) 길이에 맞춰 자동으로 정한다:
+    화살대 굵기 = 길이의 0.1배, 머리 너비 = 화살대의 2배, 머리 길이 = 화살대의 3배(길이의 절반을 넘지 않음).
+    round=True면 둥근 화살대와 원뿔 머리, 아니면 네모 화살대와 사각뿔 머리다."""
+
     def __init__(self, **kwargs):
-        self._axis = kwargs.pop('axis', vector(1, 0, 0))
-        length_arg = kwargs.pop('length', None)
-        if length_arg is not None:
+        self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1, 0, 0))
+        self._up = _coerce_vector(kwargs.pop('up', None), vector(0, 1, 0))
+        for key in [k for k in kwargs if k in ('length', 'size')]:
+            value = kwargs.pop(key)
+            length = value.x if isinstance(value, vector) else float(value)
             direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
-            self._axis = direction * float(length_arg)
-        self._shaftwidth = kwargs.pop('shaftwidth', 0.1)
-        super().__init__('arrow', axis=self._axis.to_list(), shaftwidth=self._shaftwidth, **kwargs)
+            self._axis = direction * length
+        self._shaftwidth = kwargs.pop('shaftwidth', 0) or 0
+        self._headwidth = kwargs.pop('headwidth', 0) or 0
+        self._headlength = kwargs.pop('headlength', 0) or 0
+        self._round = bool(kwargs.pop('round', False))
+        super().__init__('arrow', axis=self._axis.to_list(), up=self._up.to_list(), shaftwidth=self._shaftwidth,
+                         headwidth=self._headwidth, headlength=self._headlength, round=self._round, **kwargs)
+
+    def _effective_widths(self):
+        """GlowScript arrow_update와 같은 계산: (화살대 굵기, 머리 너비, 머리 길이)"""
+        length = self._axis.mag
+        sw = self._shaftwidth or length * 0.1
+        hw = self._headwidth or sw * 2
+        hl = self._headlength or sw * 3
+        if length > 0 and sw < length * 0.02:
+            scale = length * 0.02 / sw
+            sw = sw if self._shaftwidth else sw * scale
+            hw = hw if self._headwidth else hw * scale
+            hl = hl if self._headlength else hl * scale
+        if length > 0 and hl > length * 0.5:
+            scale = length * 0.5 / hl
+            sw = sw if self._shaftwidth else sw * scale
+            hw = hw if self._headwidth else hw * scale
+            hl = hl if self._headlength else hl * scale
+        return sw, hw, hl
 
     @property
     def axis(self):
@@ -1170,59 +1256,83 @@ class arrow(_AxisLength, _GObject):
 
     @axis.setter
     def axis(self, value):
-        self._axis = value
-        _add_command({"action": "update", "id": self._id, "axis": value.to_list()})
+        self._axis = _coerce_vector(value, vector(1, 0, 0))
+        _add_command({"action": "update", "id": self._id, "axis": self._axis.to_list()})
 
     @property
-    def shaftwidth(self):
-        return self._shaftwidth
+    def up(self):
+        return self._up
 
-    @shaftwidth.setter
-    def shaftwidth(self, value):
-        self._shaftwidth = value
-        _add_command({"action": "update", "id": self._id, "shaftwidth": value})
+    @up.setter
+    def up(self, value):
+        self._up = _coerce_vector(value, vector(0, 1, 0))
+        _add_command({"action": "update", "id": self._id, "up": self._up.to_list()})
+
+    @property
+    def size(self):
+        """GlowScript와 같음: (길이, 머리 너비, 머리 너비). size.x를 바꾸면 길이가 바뀐다."""
+        _, hw, _ = self._effective_widths()
+        self._size = vector(self._axis.mag, hw, hw)
+        return self._size
+
+    @size.setter
+    def size(self, value):
+        self.length = _coerce_vector(value, vector(1, 0.2, 0.2)).x
+
+    @property
+    def round(self):
+        return self._round
+
+    @round.setter
+    def round(self, value):
+        raise AttributeError('arrow의 round는 만들 때만 정할 수 있습니다 (GlowScript와 같음).')
+
+    def _width_property(name):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            setattr(self, '_' + name, value or 0)
+            _add_command({"action": "update", "id": self._id, name: value or 0})
+        return property(getter, setter)
+
+    shaftwidth = _width_property('shaftwidth')
+    headwidth = _width_property('headwidth')
+    headlength = _width_property('headlength')
+    del _width_property
 
     def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'shaftwidth': self._shaftwidth}
+        return {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'up': self._up.clone(), 'shaftwidth': self._shaftwidth,
+                'headwidth': self._headwidth, 'headlength': self._headlength, 'round': self._round}
 
 
-class cone(_AxisLength, _RadiusSize, _GObject):
+class cone(_AxialRound, _GObject):
     def __init__(self, **kwargs):
-        self._radius = kwargs.pop('radius', 1.0)
-        self._axis = kwargs.pop('axis', vector(1, 0, 0))
-        length_arg = kwargs.pop('length', None)
-        if length_arg is not None:
-            direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
-            self._axis = direction * float(length_arg)
-        super().__init__('cone', radius=self._radius, axis=self._axis.to_list(), **kwargs)
-
-    @property
-    def radius(self):
-        return self._radius
-
-    @radius.setter
-    def radius(self, value):
-        self._radius = value
-        _add_command({"action": "update", "id": self._id, "radius": value})
-
-    @property
-    def axis(self):
-        return self._axis
-
-    @axis.setter
-    def axis(self, value):
-        self._axis = value
-        _add_command({"action": "update", "id": self._id, "axis": value.to_list()})
-
-    def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'radius': self._radius, 'axis': self._axis.clone()}
+        shape = self._init_axial(kwargs)
+        super().__init__('cone', **shape, **kwargs)
 
 
 class ring(_GObject):
+    """고리. GlowScript처럼 size = (2*thickness, 2*(radius+thickness), 2*(radius+thickness)).
+    radius만 주면 thickness는 radius의 0.1배, 아무것도 주지 않으면 radius 1 · thickness 0.1이다."""
+
     def __init__(self, **kwargs):
-        self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1,0,0))
-        self._radius = kwargs.pop('radius', 1.0)
-        self._thickness = kwargs.pop('thickness', 0.1)
+        self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1, 0, 0))
+        size = _coerce_vector(kwargs.pop('size', None), vector(0.2, 2.2, 2.2))
+        radius_arg = kwargs.pop('radius', None)
+        thickness_arg = kwargs.pop('thickness', None)
+        # GlowScript ring()의 규칙 (lib/glow/primitives.js): radius·thickness가 size보다 우선한다
+        if radius_arg is None and thickness_arg is None:
+            self._thickness = size.x / 2
+            self._radius = size.y / 2 - self._thickness
+        elif radius_arg is not None and thickness_arg is not None:
+            self._radius, self._thickness = radius_arg, thickness_arg
+        elif thickness_arg is not None:
+            self._thickness = thickness_arg
+            self._radius = size.y / 2 - thickness_arg
+        else:
+            self._radius = radius_arg
+            self._thickness = 0.1 * radius_arg
         super().__init__('ring', radius=self._radius, thickness=self._thickness, axis=self._axis, **kwargs)
 
     @property
@@ -1251,6 +1361,19 @@ class ring(_GObject):
     def thickness(self, value):
         self._thickness = value
         _add_command({"action": "update", "id": self._id, "thickness": value})
+
+    @property
+    def size(self):
+        outer = 2 * (self._radius + self._thickness)
+        self._size = vector(2 * self._thickness, outer, outer)
+        return self._size
+
+    @size.setter
+    def size(self, value):
+        value = _coerce_vector(value, vector(0.2, 2.2, 2.2))
+        self._thickness = value.x / 2
+        self._radius = value.y / 2 - self._thickness
+        _add_command({"action": "update", "id": self._id, "radius": self._radius, "thickness": self._thickness})
 
     def _clone_kwargs(self):
         return {**super()._clone_kwargs(), 'radius': self._radius, 'thickness': self._thickness, 'axis': self._axis.clone()}
@@ -4203,6 +4326,8 @@ def canvas(**kwargs):
     _canvases[result._id] = result
     _selected_canvas = result
     _add_command({'action': 'canvas_create', 'canvas_id': result._id})
+    if _glowscript_defaults and 'background' not in kwargs:
+        result.background = color.black   # GlowScript 캔버스의 기본 배경
     for key, value in kwargs.items():
         setattr(result, key, value)
     return result
@@ -6364,6 +6489,12 @@ async def _vpylab_run(source, filename='<student>', namespace=None):
     import inspect
     transform = globals()['_vpylab_transform']
     code, warnings = transform.compile_student_code(source, filename)
+    # 'Web VPython 3.2' 같은 표식으로 시작하는 GlowScript 코드는 GlowScript처럼 검은 배경에서 시작한다
+    # (학생이 scene.background를 정하면 그 값이 이긴다). 조명은 VPyLab 기본값을 그대로 쓴다.
+    global _glowscript_defaults
+    _glowscript_defaults = transform.strip_glowscript_header(source)[1]
+    if _glowscript_defaults:
+        scene.background = color.black
     for text in warnings:
         js.postMessage(json.dumps({"type": "warning", "runId": _current_run_id(), "text": text}))
     scope = _new_student_namespace() if namespace is None else namespace
@@ -6399,9 +6530,10 @@ async def _vpylab_reset_runtime():
 
 def _reset_runtime_state():
     """새 코드 실행 전 Python 측 런타임 상태를 정리"""
-    global _command_buffer, _object_counter
+    global _command_buffer, _object_counter, _glowscript_defaults
     _command_buffer = []
     _object_counter = 0
+    _glowscript_defaults = False
     _music_deadlines.clear()
     _active_graphs.clear()
     _event_handlers.clear()

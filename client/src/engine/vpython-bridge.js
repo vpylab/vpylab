@@ -188,21 +188,93 @@ function applyBoxOrientation(mesh, axisValue, upValue) {
 }
 
 /**
- * arrow 그룹(화살대+화살촉)의 geometry를 새 길이/굵기로 재구성
- * VPython 호환: axis 벡터의 크기가 곧 화살표 길이
+ * GlowScript arrow_update(lib/glow/primitives.js)와 같은 치수: 화살대 굵기·머리 너비·머리 길이.
+ * 0(지정 안 함)이면 길이에 맞춰 자동: 굵기 = 길이×0.1, 머리 너비 = 굵기×2, 머리 길이 = 굵기×3.
+ * 굵기는 길이의 2% 이상, 머리 길이는 길이의 절반 이하로 맞춘다(지정한 값은 그대로 둔다).
  */
-function rebuildArrow(group, len, sw) {
+export function arrowDimensions(len, spec = {}) {
+  const fixedSw = asNumber(spec.shaftwidth, 0);
+  const fixedHw = asNumber(spec.headwidth, 0);
+  const fixedHl = asNumber(spec.headlength, 0);
+  let sw = fixedSw || len * 0.1;
+  let hw = fixedHw || sw * 2;
+  let hl = fixedHl || sw * 3;
+  const rescale = (scale) => {
+    if (!fixedSw) sw *= scale;
+    if (!fixedHw) hw *= scale;
+    if (!fixedHl) hl *= scale;
+  };
+  if (len > 0 && sw < len * 0.02) rescale(len * 0.02 / sw);
+  if (len > 0 && hl > len * 0.5) rescale(len * 0.5 / hl);
+  return { sw, hw, hl };
+}
+
+/**
+ * arrow 그룹(화살대+머리)을 GlowScript와 같은 모양으로 다시 만든다. 그룹의 +X가 axis 방향이다.
+ * 기본은 네모 화살대(box)와 사각뿔 머리(pyramid), round면 원기둥과 원뿔이다.
+ */
+function rebuildArrow(group, len) {
+  const spec = group.userData.arrowSpec || {};
   const [shaft, head] = group.children;
+  const { sw, hw, hl } = arrowDimensions(len, spec);
+  const shaftLen = Math.max(len - hl, 0);
   if (shaft?.geometry) {
     shaft.geometry.dispose();
-    shaft.geometry = new THREE.CylinderGeometry(sw / 2, sw / 2, len * 0.8, 8);
-    shaft.position.y = len * 0.4;
+    shaft.geometry = spec.round
+      ? new THREE.CylinderGeometry(sw / 2, sw / 2, shaftLen, 16).rotateZ(-Math.PI / 2).translate(shaftLen / 2, 0, 0)
+      : new THREE.BoxGeometry(shaftLen, sw, sw).translate(shaftLen / 2, 0, 0);
   }
   if (head?.geometry) {
     head.geometry.dispose();
-    head.geometry = new THREE.ConeGeometry(sw * 1.5, len * 0.2, 8);
-    head.position.y = len * 0.9;
+    head.geometry = spec.round
+      ? new THREE.ConeGeometry(hw / 2, hl, 16).rotateZ(-Math.PI / 2).translate(shaftLen + hl / 2, 0, 0)
+      : primitiveGeometry.pyramid([hl, hw, hw]).translate(shaftLen, 0, 0);
   }
+  shaft.visible = head.visible = len > 0;
+  group.userData.arrowLen = len;
+}
+
+/** create 커맨드에서 cylinder·cone의 방향·단면 정보를 뽑는다. */
+function axialShape(cmd, axis) {
+  const size = Array.isArray(cmd.shape_size) ? cmd.shape_size : null;
+  return {
+    axialAxis: asVectorArray(axis, [1, 0, 0]),
+    axialUp: asVectorArray(cmd.up, [0, 1, 0]),
+    crossRatio: size && size[1] > 0 ? size[2] / size[1] : 1,
+  };
+}
+
+/** cylinder·cone 방향: 단면이 원이면 +Y를 axis로 돌리고, 타원이면(GlowScript size.y ≠ size.z) up까지 맞춰 늘린다. */
+function orientAxial(mesh) {
+  const ud = mesh.userData;
+  const axis = asVectorArray(ud.axialAxis, [1, 0, 0]);
+  const ratio = asNumber(ud.crossRatio, 1) || 1;
+  if (Math.abs(ratio - 1) < 1e-9) {
+    mesh.scale.set(1, 1, 1);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...axis).normalize());
+    return;
+  }
+  // GlowScript 좌표: X = axis, Y = up(축에 수직인 성분), Z = X × Y. 원기둥 기하의 y → X, x → Y, z → -Z
+  applyBoxOrientation(mesh, axis, ud.axialUp);
+  const basis = new THREE.Matrix4().makeRotationFromQuaternion(mesh.quaternion);
+  const X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3();
+  basis.extractBasis(X, Y, Z);
+  mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(Y, X, Z.negate()));
+  mesh.scale.set(1, 1, ratio);
+}
+
+/** 구의 GlowScript size(지름 세 개) — 세 값이 다르면 axis·up 기준으로 늘린다. 반지름(size.y/2)은 기하가 맡는다. */
+function applySphereShape(mesh, shapeSize) {
+  if (!Array.isArray(shapeSize) || !(shapeSize[1] > 0)) {
+    mesh.scale.set(1, 1, 1);
+    mesh.userData.sphereShape = null;
+    return;
+  }
+  mesh.userData.sphereShape = [...shapeSize];
+  mesh.userData.boxAxis = asVectorArray(mesh.userData.boxAxis, [1, 0, 0]);
+  mesh.userData.boxUp = asVectorArray(mesh.userData.boxUp, [0, 1, 0]);
+  applyBoxOrientation(mesh, mesh.userData.boxAxis, mesh.userData.boxUp);
+  mesh.scale.set(shapeSize[0] / shapeSize[1], 1, shapeSize[2] / shapeSize[1]);
 }
 
 /** 나선 크기·단면·회전 방향·선 두께를 실제 지오메트리로 반영한다. */
@@ -422,6 +494,7 @@ function createObject(cmd, scene) {
         mesh.userData.boxUp = asVectorArray(cmd.up, [0, 1, 0]);
         applyBoxOrientation(mesh, mesh.userData.boxAxis, mesh.userData.boxUp);
       }
+      if (cmd.shape_size) applySphereShape(mesh, cmd.shape_size);
       trackSphere(scene, mesh);
       updateSolarGlow(mesh);
       break;
@@ -448,40 +521,27 @@ function createObject(cmd, scene) {
       const len = Math.sqrt(axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2) || 1;
       geometry = primitiveGeometry.cylinder(r, len);
       mesh = new THREE.Mesh(geometry, material);
-      mesh.userData = { ...(mesh.userData || {}), vpType: 'cylinder' };
-      // 실린더를 축 방향으로 회전
-      if (axis) {
-        const dir = new THREE.Vector3(...axis).normalize();
-        const up = new THREE.Vector3(0, 1, 0);
-        mesh.quaternion.setFromUnitVectors(up, dir);
-      }
+      mesh.userData = { ...(mesh.userData || {}), vpType: 'cylinder', ...axialShape(cmd, axis) };
+      orientAxial(mesh);
       break;
     }
 
     case 'arrow': {
       const axis = cmd.axis || DEFAULT_OBJECT_PROPS.arrow.axis;
-      const len = Math.sqrt(axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2) || 1;
-      const sw = cmd.shaftwidth ?? DEFAULT_OBJECT_PROPS.arrow.shaftwidth;
-
-      // 화살대 + 화살촉 그룹
+      const len = Math.hypot(axis[0], axis[1], axis[2]);
+      // 화살대 + 머리 그룹 (GlowScript처럼 +X 방향으로 만들고 axis·up에 맞춰 돌린다)
       const group = new THREE.Group();
-
-      const shaftGeom = new THREE.CylinderGeometry(sw / 2, sw / 2, len * 0.8, 8);
-      const shaft = new THREE.Mesh(shaftGeom, material);
-      shaft.position.y = len * 0.4;
-      group.add(shaft);
-
-      const headGeom = new THREE.ConeGeometry(sw * 1.5, len * 0.2, 8);
-      const head = new THREE.Mesh(headGeom, material);
-      head.position.y = len * 0.9;
-      group.add(head);
-
-      // 방향 설정
-      const dir = new THREE.Vector3(...axis).normalize();
-      const up = new THREE.Vector3(0, 1, 0);
-      group.quaternion.setFromUnitVectors(up, dir);
-
-      group.userData = { ...(group.userData || {}), vpType: 'arrow', arrowLen: len, arrowShaftwidth: sw };
+      group.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+      group.add(new THREE.Mesh(new THREE.BufferGeometry(), material));
+      group.userData = {
+        ...(group.userData || {}),
+        vpType: 'arrow',
+        arrowSpec: { shaftwidth: cmd.shaftwidth, headwidth: cmd.headwidth, headlength: cmd.headlength, round: !!cmd.round },
+        boxAxis: asVectorArray(axis, [1, 0, 0]),
+        boxUp: asVectorArray(cmd.up, [0, 1, 0]),
+      };
+      rebuildArrow(group, len);
+      applyBoxOrientation(group, group.userData.boxAxis, group.userData.boxUp);
       mesh = group;
       break;
     }
@@ -492,10 +552,8 @@ function createObject(cmd, scene) {
       const len = Math.sqrt(axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2) || 1;
       geometry = primitiveGeometry.cone(r, len);
       mesh = new THREE.Mesh(geometry, material);
-      mesh.userData = { ...(mesh.userData || {}), vpType: 'cone' };
-      const dir = new THREE.Vector3(...axis).normalize();
-      const up = new THREE.Vector3(0, 1, 0);
-      mesh.quaternion.setFromUnitVectors(up, dir);
+      mesh.userData = { ...(mesh.userData || {}), vpType: 'cone', ...axialShape(cmd, axis) };
+      orientAxial(mesh);
       break;
     }
 
@@ -1121,18 +1179,20 @@ function updateMesh(cmd, scene) {
       const r = mesh.geometry.parameters?.radiusTop ?? 1;
       mesh.geometry.dispose();
       mesh.geometry = primitiveGeometry.cylinder(r, len);
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      mesh.userData.axialAxis = axisArr;
+      orientAxial(mesh);
     } else if (vpType === 'cone' && mesh.geometry) {
       const r = mesh.geometry.parameters?.radius ?? 1;
       mesh.geometry.dispose();
       mesh.geometry = primitiveGeometry.cone(r, len);
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      mesh.userData.axialAxis = axisArr;
+      orientAxial(mesh);
     } else if (vpType === 'ring') {
       mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1), dir);
     } else if (vpType === 'arrow') {
-      mesh.userData.arrowLen = len;
-      rebuildArrow(mesh, len, mesh.userData.arrowShaftwidth ?? DEFAULT_OBJECT_PROPS.arrow.shaftwidth);
-      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      mesh.userData.boxAxis = axisArr;
+      rebuildArrow(mesh, Math.hypot(...axisArr));
+      applyBoxOrientation(mesh, mesh.userData.boxAxis, mesh.userData.boxUp);
     } else if (vpType === 'helix') {
       rebuildHelixGeometry(mesh, len);
       // helix 기본 진행축은 +X (생성 시와 동일)
@@ -1143,12 +1203,37 @@ function updateMesh(cmd, scene) {
     registryUpdates.axis = cmd.axis;
   }
 
-  if (cmd.shaftwidth !== undefined) {
-    registryUpdates.shaftwidth = cmd.shaftwidth;
-    if (mesh.userData?.vpType === 'arrow') {
-      mesh.userData.arrowShaftwidth = cmd.shaftwidth;
-      rebuildArrow(mesh, mesh.userData.arrowLen ?? 1, cmd.shaftwidth);
+  if (mesh.userData?.vpType === 'arrow' && ['shaftwidth', 'headwidth', 'headlength'].some(key => cmd[key] !== undefined)) {
+    for (const key of ['shaftwidth', 'headwidth', 'headlength']) {
+      if (cmd[key] !== undefined) {
+        mesh.userData.arrowSpec[key] = cmd[key];
+        registryUpdates[key] = cmd[key];
+      }
     }
+    rebuildArrow(mesh, mesh.userData.arrowLen ?? 1);
+  }
+  if (mesh.userData?.vpType === 'arrow' && cmd.up !== undefined && cmd.axis === undefined) {
+    mesh.userData.boxUp = asVectorArray(cmd.up, [0, 1, 0]);
+    applyBoxOrientation(mesh, mesh.userData.boxAxis, mesh.userData.boxUp);
+    registryUpdates.up = cmd.up;
+  }
+
+  // GlowScript size의 지름이 서로 다른 cylinder·cone(타원 단면)과 구
+  const shapeType = mesh.userData?.vpType;
+  if ((shapeType === 'cylinder' || shapeType === 'cone') && ('shape_size' in cmd || cmd.up !== undefined)) {
+    if ('shape_size' in cmd) {
+      const size = Array.isArray(cmd.shape_size) ? cmd.shape_size : null;
+      mesh.userData.crossRatio = size && size[1] > 0 ? size[2] / size[1] : 1;
+      registryUpdates.size = size;
+    }
+    if (cmd.up !== undefined) {
+      mesh.userData.axialUp = asVectorArray(cmd.up, [0, 1, 0]);
+      registryUpdates.up = cmd.up;
+    }
+    orientAxial(mesh);
+  }
+  if (shapeType === 'sphere' && 'shape_size' in cmd) {
+    applySphereShape(mesh, cmd.shape_size);
   }
 
   if (Object.keys(registryUpdates).length > 0) {
