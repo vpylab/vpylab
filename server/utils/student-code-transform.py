@@ -833,7 +833,7 @@ _MAX_REPAIRS = 200
 
 def strip_glowscript_header(source):
     """첫 번째 내용 줄이 GlowScript 버전 표식이면 빈 줄로 바꾼다. (새 코드, 표식이 있었는지)"""
-    lines = source.split('\n')
+    lines = source.replace('\r\n', '\n').replace('\r', '\n').split('\n')
     for i, line in enumerate(lines):
         if not line.strip():
             continue
@@ -1098,6 +1098,8 @@ class _GlowScriptAdd(ast.NodeTransformer):
 
 def parse_student_code(source, filename='<student>'):
     """GlowScript 표식 줄을 지우고, GlowScript가 받아들이는 쓰기를 고쳐 파싱한다. (트리, 경고 목록)"""
+    # 윈도에서 저장한 파일(CRLF)도 표식 줄을 알아보도록 줄 끝을 맞춘다(줄 수는 같다)
+    source = source.replace('\r\n', '\n').replace('\r', '\n')
     source, is_glowscript = strip_glowscript_header(source)
     tree, warnings = _parse_tolerant(source, filename)
     tree = _RepeatedKeywords(warnings).visit(tree)
