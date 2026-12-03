@@ -1382,16 +1382,23 @@ class arrow(_AxisLength, _GObject):
             length = value.x if isinstance(value, vector) else float(value)
             direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
             self._axis = direction * length
-        self._shaftwidth = kwargs.pop('shaftwidth', 0) or 0
+        # GlowScript 코드이거나 GlowScript 옵션(headwidth·headlength·round)을 쓰면 GlowScript 모양,
+        # 그 밖에는 VPyLab 기본 모양(둥근 화살대, 굵기 기본 0.1)
+        self._style = 'glowscript' if _glowscript_defaults or any(k in kwargs for k in ('headwidth', 'headlength', 'round')) else 'vpylab'
+        self._shaftwidth = kwargs.pop('shaftwidth', 0 if self._style == 'glowscript' else 0.1) or 0
         self._headwidth = kwargs.pop('headwidth', 0) or 0
         self._headlength = kwargs.pop('headlength', 0) or 0
-        self._round = bool(kwargs.pop('round', False))
+        self._round = bool(kwargs.pop('round', self._style == 'vpylab'))
         super().__init__('arrow', axis=self._axis.to_list(), up=self._up.to_list(), shaftwidth=self._shaftwidth,
-                         headwidth=self._headwidth, headlength=self._headlength, round=self._round, **kwargs)
+                         headwidth=self._headwidth, headlength=self._headlength, round=self._round, style=self._style,
+                         **kwargs)
 
     def _effective_widths(self):
-        """GlowScript arrow_update와 같은 계산: (화살대 굵기, 머리 너비, 머리 길이)"""
+        """GlowScript arrow_update와 같은 계산: (화살대 굵기, 머리 너비, 머리 길이). VPyLab 모양은 (굵기, 굵기×3, 길이×0.2)"""
         length = self._axis.mag
+        if self._style == 'vpylab':
+            sw = self._shaftwidth or 0.1
+            return sw, sw * 3, length * 0.2
         sw = self._shaftwidth or length * 0.1
         hw = self._headwidth or sw * 2
         hl = self._headlength or sw * 3
@@ -1450,7 +1457,11 @@ class arrow(_AxisLength, _GObject):
 
         def setter(self, value):
             setattr(self, '_' + name, value or 0)
-            _add_command({"action": "update", "id": self._id, name: value or 0})
+            update = {"action": "update", "id": self._id, name: value or 0}
+            if name != 'shaftwidth' and self._style != 'glowscript':
+                self._style = 'glowscript'   # 머리 치수를 정하면 GlowScript 모양으로 그린다
+                update['style'] = 'glowscript'
+            _add_command(update)
         return property(getter, setter)
 
     shaftwidth = _width_property('shaftwidth')
@@ -1459,8 +1470,10 @@ class arrow(_AxisLength, _GObject):
     del _width_property
 
     def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'up': self._up.clone(), 'shaftwidth': self._shaftwidth,
-                'headwidth': self._headwidth, 'headlength': self._headlength, 'round': self._round}
+        args = {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'up': self._up.clone(), 'shaftwidth': self._shaftwidth}
+        if self._style == 'glowscript':
+            args.update(headwidth=self._headwidth, headlength=self._headlength, round=self._round)
+        return args
 
 
 class cone(_AxialRound, _GObject):
@@ -1471,7 +1484,7 @@ class cone(_AxialRound, _GObject):
 
 class ring(_GObject):
     """고리. GlowScript처럼 size = (2*thickness, 2*(radius+thickness), 2*(radius+thickness)).
-    radius만 주면 thickness는 radius의 0.1배, 아무것도 주지 않으면 radius 1 · thickness 0.1이다."""
+    radius만 주면 thickness는 0.1(GlowScript 코드는 radius의 0.1배), 아무것도 주지 않으면 radius 1 · thickness 0.1이다."""
 
     def __init__(self, **kwargs):
         self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1, 0, 0))
@@ -1489,7 +1502,8 @@ class ring(_GObject):
             self._radius = size.y / 2 - thickness_arg
         else:
             self._radius = radius_arg
-            self._thickness = 0.1 * radius_arg
+            # GlowScript 코드는 반지름의 0.1배, VPyLab 기본은 0.1
+            self._thickness = 0.1 * radius_arg if _glowscript_defaults else 0.1
         super().__init__('ring', radius=self._radius, thickness=self._thickness, axis=self._axis, **kwargs)
 
     @property
@@ -1659,11 +1673,13 @@ class helix(_GObject):
 
 # === 새 프리미티브: label (3D 텍스트 라벨) ===
 class label(_Pickable, _JsUndefined):
-    """화면에 늘 똑바로 보이는 글자 상자 (GlowScript label과 같은 기본값).
-    pos가 가리키는 곳에서 xoffset·yoffset(픽셀, 위쪽이 +)만큼 떨어진 곳에 상자를 두고 선(line)으로 잇는다.
-    기본: height 15px, box=True, border 5px, 배경은 캔버스 배경색에 opacity 0.66, 글자색은 배경이 밝으면 검정·어두우면 흰색."""
+    """화면에 늘 똑바로 보이는 글자.
+    - VPyLab 기본: 글자만 그린다(height 16px, color 흰색, background·border 선택).
+    - GlowScript 코드('Web VPython' 표식)이거나 GlowScript 옵션(box·xoffset·yoffset·line·linecolor·linewidth·font·align·
+      space·pixel_pos)을 쓰면 GlowScript label과 같다: pos에서 xoffset·yoffset(픽셀, 위쪽이 +)만큼 떨어진 상자를 선으로 잇고,
+      기본 height 15px, box=True, border 5px, 배경은 캔버스 배경색에 opacity 0.66, 글자색은 배경이 밝으면 검정·어두우면 흰색."""
 
-    # 이름: (기본값, 화면에 보낼 때 바꾸는 함수)
+    # 이름: (GlowScript 기본값, 화면에 보낼 때 바꾸는 함수)
     _OPTIONS = {
         'height': (15, float), 'box': (True, bool), 'border': (5, float), 'line': (True, bool),
         'linewidth': (1, float), 'font': ('sans', str), 'align': (None, lambda v: None if v is None else str(v)),
@@ -1671,6 +1687,8 @@ class label(_Pickable, _JsUndefined):
         'pixel_pos': (False, bool),
     }
     _VECTOR_OPTIONS = ('color', 'background', 'linecolor')
+    _GLOW_ONLY = ('box', 'line', 'linecolor', 'linewidth', 'font', 'align', 'xoffset', 'yoffset', 'space', 'pixel_pos')
+    _VPYLAB_DEFAULTS = {'height': 16, 'border': 0, 'opacity': 1.0, 'box': False}
 
     def __init__(self, **kwargs):
         if 'display' in kwargs:
@@ -1680,31 +1698,47 @@ class label(_Pickable, _JsUndefined):
         self._pos = kwargs.get('pos', vector(0, 0, 0))
         self._text = kwargs.get('text', '')
         self._visible = kwargs.get('visible', True)
+        self._explicit = {k for k in kwargs if k in self._OPTIONS or k in self._VECTOR_OPTIONS}
+        self._glow = bool(_glowscript_defaults) or any(k in kwargs for k in self._GLOW_ONLY)
         for name, (default, _) in self._OPTIONS.items():
+            if not self._glow:
+                default = self._VPYLAB_DEFAULTS.get(name, default)
             setattr(self, '_' + name, kwargs.get(name, default))
         for name in self._VECTOR_OPTIONS:
             setattr(self, '_' + name, _coerce_vector(kwargs.get(name), None))
+        if not self._glow and self._color is None:
+            self._color = color.white.clone()   # VPyLab 기본 글자색
         if self._pixel_pos:
-            _notice_once('label_pixel_pos', 'label(pixel_pos=True)는 아직 3D 위치(pos)로 그립니다.')
-        _add_command({
-            "action": "create",
-            "id": self._id,
-            "type": "label",
-            "glow": True,
-            "pos": self._pos.to_list(),
-            "text": str(self._text),
-            "visible": self._visible,
-            **self._option_values(),
-        })
+            _notice_once('label_pixel_pos', 'label(pixel_pos=True)는 pos를 캔버스 왼쪽 아래에서 잰 픽셀 위치로 씁니다.')
+        _add_command({"action": "create", "id": self._id, "type": "label", "pos": self._pos.to_list(),
+                      "text": str(self._text), "visible": self._visible, **self._shape_command()})
         _keep_extra_attributes(self, kwargs, handled=('pos', 'text', 'visible', 'canvas', *self._OPTIONS, *self._VECTOR_OPTIONS))
 
-    def _option_values(self):
-        values = {name: cast(getattr(self, '_' + name)) for name, (_, cast) in self._OPTIONS.items()
-                  if getattr(self, '_' + name) is not None or name == 'align'}
+    def _shape_command(self):
+        """GlowScript 모양이면 모든 옵션을, VPyLab 기본 모양이면 글자·색·높이·배경·테두리·불투명도만 보낸다."""
+        if not self._glow:
+            return {"color": self._color.to_list() if isinstance(self._color, vector) else [1.0, 1.0, 1.0],
+                    "height": float(self._height), "opacity": float(self._opacity),
+                    "background": self._background.to_list() if isinstance(self._background, vector) else None,
+                    "border": float(self._border)}
+        values = {"glow": True}
+        for name, (_, cast) in self._OPTIONS.items():
+            value = getattr(self, '_' + name)
+            values[name] = None if value is None else cast(value)
         for name in self._VECTOR_OPTIONS:
             value = getattr(self, '_' + name)
             values[name] = value.to_list() if isinstance(value, vector) else None
         return values
+
+    def _become_glow(self):
+        """VPyLab 라벨에 GlowScript 옵션을 주면 GlowScript 모양으로 바꾼다(학생이 정하지 않은 값은 GlowScript 기본값)."""
+        self._glow = True
+        for name, (default, _) in self._OPTIONS.items():
+            if name not in self._explicit:
+                setattr(self, '_' + name, default)
+        if 'color' not in self._explicit:
+            self._color = None
+        _add_command({"action": "update", "id": self._id, **self._shape_command()})
 
     @property
     def pos(self):
@@ -1739,6 +1773,10 @@ class label(_Pickable, _JsUndefined):
 
         def setter(self, value):
             setattr(self, '_' + name, value)
+            self._explicit.add(name)
+            if name in self._GLOW_ONLY and not self._glow:
+                self._become_glow()
+                return
             _add_command({"action": "update", "id": self._id, name: None if value is None else cast(value)})
         return property(getter, setter)
 
@@ -1749,6 +1787,10 @@ class label(_Pickable, _JsUndefined):
         def setter(self, value):
             value = _coerce_vector(value, None)
             setattr(self, '_' + name, value)
+            self._explicit.add(name)
+            if name in self._GLOW_ONLY and not self._glow:
+                self._become_glow()
+                return
             _add_command({"action": "update", "id": self._id, name: value.to_list() if isinstance(value, vector) else None})
         return property(getter, setter)
 
@@ -1772,10 +1814,12 @@ class label(_Pickable, _JsUndefined):
     def clone(self, **kwargs):
         args = {'pos': self._pos.clone(), 'text': self._text, 'visible': self._visible}
         for name in self._OPTIONS:
-            args[name] = getattr(self, '_' + name)
+            if self._glow or name not in self._GLOW_ONLY:
+                args[name] = getattr(self, '_' + name)
         for name in self._VECTOR_OPTIONS:
             value = getattr(self, '_' + name)
-            args[name] = value.clone() if isinstance(value, vector) else value
+            if self._glow or name not in self._GLOW_ONLY:
+                args[name] = value.clone() if isinstance(value, vector) else value
         args.update(kwargs)
         return label(**args)
 
@@ -4858,7 +4902,7 @@ class attach_arrow:
         self._active = True
         self._last = None
         kwargs = {'pos': obj.pos, 'axis': self._axis()}
-        if shaftwidth is None:
+        if shaftwidth is None and _glowscript_defaults:
             # GlowScript attach_arrow: 화살대 굵기 기본값은 물체 크기(size.y)의 절반
             size = getattr(obj, 'size', None)
             shaftwidth = 0.5 * size.y if isinstance(size, vector) else None
@@ -7119,12 +7163,15 @@ async def _vpylab_run(source, filename='<student>', namespace=None):
     import inspect
     transform = globals()['_vpylab_transform']
     code, warnings = transform.compile_student_code(source, filename)
-    # 'Web VPython 3.2' 같은 표식으로 시작하는 GlowScript 코드는 GlowScript처럼 검은 배경에서 시작한다
-    # (학생이 scene.background를 정하면 그 값이 이긴다). 조명은 VPyLab 기본값을 그대로 쓴다.
+    # 'Web VPython 3.2' 같은 표식으로 시작하는 GlowScript 코드는 GlowScript처럼 검은 배경에서 시작하고
+    # (학생이 scene.background를 정하면 그 값이 이긴다), label·arrow·ring의 기본 모양과 마우스 위치 규칙도 GlowScript를 따른다.
+    # 표식이 없는 코드는 VPyLab 기본 모양 그대로다. 조명은 둘 다 VPyLab 기본값을 쓴다.
     global _glowscript_defaults
     _glowscript_defaults = transform.strip_glowscript_header(source)[1]
     if _glowscript_defaults:
         scene.background = color.black
+        # 마우스 위치도 GlowScript 규칙(scene.center를 지나는 화면 평면)으로 잰다
+        _add_command({"action": "scene", "property": "mouse_plane", "value": "screen"})
     for text in warnings:
         js.postMessage(json.dumps({"type": "warning", "runId": _current_run_id(), "text": text}))
     scope = _new_student_namespace() if namespace is None else namespace

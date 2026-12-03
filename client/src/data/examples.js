@@ -1259,7 +1259,7 @@ box(pos=vector(0, -0.05, 0), size=vector(8, 0.05, 8),
 
 # 클릭 핸들러
 def on_click(evt):
-    # evt.pos는 월드 좌표 (scene.center를 지나고 화면과 나란한 평면 위의 점)
+    # evt.pos는 월드 좌표 (z=0 평면 또는 클릭된 객체 표면)
     if evt.pos is None:
         return
     # 무지개 색 중 무작위
@@ -1618,7 +1618,7 @@ while True:
     tags: ['mouse', 'interactive', 'follow'],
     code: `from vpython import *
 
-# scene.mouse.pos는 현재 마우스의 월드 좌표(scene.center를 지나고 화면과 나란한 평면 위).
+# scene.mouse.pos는 현재 마우스의 월드 좌표(z=0 평면 기준).
 # 매 프레임 폴링해서 그 위치로 부드럽게 다가가는 공을 만듭니다.
 # ──────────────────────────────────────────
 

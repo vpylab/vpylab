@@ -62,6 +62,11 @@ export function updateBillboards(camera, scene) {
 const sceneBoundEvents = new Set();
 const eventKey = (name, canvasId = 'scene') => canvasId === 'scene' ? name : `${canvasId}:${name}`;
 export function isEventBound(name, canvasId = 'scene') { return sceneBoundEvents.has(eventKey(name, canvasId)); }
+
+// GlowScript 코드('Web VPython' 표식)는 scene.mouse.pos를 GlowScript처럼 scene.center를 지나는 화면 평면에서 잰다.
+// 그 밖의 코드는 VPyLab 규칙(물체 표면, 없으면 z=0 평면)을 그대로 쓴다. 실행마다 clearScene이 되돌린다.
+let screenMousePlane = false;
+export function mouseUsesScreenPlane() { return screenMousePlane; }
 export function getBoundEvents() { return new Set(sceneBoundEvents); }
 
 // 생성 명령을 받은 뒤 React가 보조 뷰포트를 준비할 때까지 해당 캔버스의 명령을 보관한다.
@@ -344,6 +349,22 @@ export function arrowDimensions(len, spec = {}) {
 function rebuildArrow(group, len) {
   const spec = group.userData.arrowSpec || {};
   const [shaft, head] = group.children;
+  group.userData.arrowLen = len;
+  if (spec.style !== 'glowscript') {
+    // VPyLab 기본 모양: 둥근 화살대(길이의 0.8)와 원뿔 머리(길이의 0.2, 반지름 = 굵기×1.5), 굵기 기본 0.1
+    const L = len || 1;
+    const sw = asNumber(spec.shaftwidth, 0) || 0.1;
+    if (shaft?.geometry) {
+      shaft.geometry.dispose();
+      shaft.geometry = new THREE.CylinderGeometry(sw / 2, sw / 2, L * 0.8, 8).rotateZ(-Math.PI / 2).translate(L * 0.4, 0, 0);
+    }
+    if (head?.geometry) {
+      head.geometry.dispose();
+      head.geometry = new THREE.ConeGeometry(sw * 1.5, L * 0.2, 8).rotateZ(-Math.PI / 2).translate(L * 0.9, 0, 0);
+    }
+    shaft.visible = head.visible = true;
+    return;
+  }
   const { sw, hw, hl } = arrowDimensions(len, spec);
   const shaftLen = Math.max(len - hl, 0);
   if (shaft?.geometry) {
@@ -359,7 +380,6 @@ function rebuildArrow(group, len) {
       : primitiveGeometry.pyramid([hl, hw, hw]).translate(shaftLen, 0, 0);
   }
   shaft.visible = head.visible = len > 0;
-  group.userData.arrowLen = len;
 }
 
 /** create 커맨드에서 cylinder·cone의 방향·단면 정보를 뽑는다. */
@@ -542,7 +562,7 @@ function sizeLabelForRenderer(renderer, _scene, camera) {
 
 // createLabelSprite가 아래 LABEL_KEYS보다 먼저 정의되므로 같은 목록을 앞에 둔다
 const LABEL_KEYS_FOR_CREATE = ['text', 'height', 'color', 'background', 'border', 'opacity', 'box', 'line', 'linecolor', 'linewidth',
-  'font', 'align', 'xoffset', 'yoffset', 'space', 'pixel_pos'];
+  'font', 'align', 'xoffset', 'yoffset', 'space', 'pixel_pos', 'glow'];
 
 /** 라벨 글꼴: GlowScript처럼 'sans' → Arial, 'serif' → Georgia. 한글 글꼴을 뒤에 붙여 한글도 그린다. */
 function labelFontFamily(font) {
@@ -851,7 +871,8 @@ function createObject(cmd, scene) {
       group.userData = {
         ...(group.userData || {}),
         vpType: 'arrow',
-        arrowSpec: { shaftwidth: cmd.shaftwidth, headwidth: cmd.headwidth, headlength: cmd.headlength, round: !!cmd.round },
+        // style: 'glowscript'면 GlowScript 치수·모양, 그 밖에는 VPyLab 기본 모양
+        arrowSpec: { shaftwidth: cmd.shaftwidth, headwidth: cmd.headwidth, headlength: cmd.headlength, round: !!cmd.round, style: cmd.style },
         boxAxis: asVectorArray(axis, [1, 0, 0]),
         boxUp: asVectorArray(cmd.up, [0, 1, 0]),
       };
@@ -1539,8 +1560,8 @@ function updateMesh(cmd, scene) {
     registryUpdates.axis = cmd.axis;
   }
 
-  if (mesh.userData?.vpType === 'arrow' && ['shaftwidth', 'headwidth', 'headlength'].some(key => cmd[key] !== undefined)) {
-    for (const key of ['shaftwidth', 'headwidth', 'headlength']) {
+  if (mesh.userData?.vpType === 'arrow' && ['shaftwidth', 'headwidth', 'headlength', 'style'].some(key => cmd[key] !== undefined)) {
+    for (const key of ['shaftwidth', 'headwidth', 'headlength', 'style']) {
       if (cmd[key] !== undefined) {
         mesh.userData.arrowSpec[key] = cmd[key];
         registryUpdates[key] = cmd[key];
@@ -1673,7 +1694,9 @@ export function processBatch(commands, scene) {
         break;
       }
       case 'scene':
-        if (cmd.property === 'background' && cmd.value) {
+        if (cmd.property === 'mouse_plane') {
+          screenMousePlane = cmd.value === 'screen';
+        } else if (cmd.property === 'background' && cmd.value) {
           scene.background = toThreeColor(cmd.value);
           refreshDefaultLabels(scene);
         } else if (cmd.property === 'range' && scene._cameraSystem) {
@@ -1996,6 +2019,7 @@ export function clearScene(scene) {
   scene._cameraRevision = 0;
   // 이전 실행이 바꾼 배경(scene.background, GlowScript 코드의 검은 배경)을 테마 색으로 되돌린다
   if (scene._themeBackground?.clone) scene.background = scene._themeBackground.clone();
+  screenMousePlane = false;
 
   // 위젯·2D 그래프 DOM 정리
   clearWidgets();

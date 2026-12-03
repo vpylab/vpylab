@@ -7,7 +7,7 @@ import { releaseSurfaceImages } from '../../engine/texture-system';
 import { createRenderGate } from '../../engine/render-gate';
 import AudioNoteIndicator from './AudioNoteIndicator';
 import { postCameraState, postEvent, postMouseState, postPressedKeys } from '../../engine/pyodide-singleton';
-import { isEventBound, updateBillboards, registerCanvasScene } from '../../engine/vpython-bridge';
+import { isEventBound, updateBillboards, registerCanvasScene, mouseUsesScreenPlane } from '../../engine/vpython-bridge';
 import { attachPointerInput } from './pointer-input';
 import useFullscreen from '../../hooks/useFullscreen';
 import { useOptionalI18n } from '../../i18n/useI18n';
@@ -129,7 +129,8 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
     // === scene.bind / scene.mouse 이벤트 디스패치 ===
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();      // -1..1 NDC 좌표
-    // GlowScript처럼 scene.mouse.pos는 scene.center를 지나고 화면과 나란한 평면 위의 점이다(물체 표면이 아니다)
+    const groundPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0); // z=0 평면
+    // GlowScript 코드는 scene.mouse.pos를 scene.center를 지나고 화면과 나란한 평면 위의 점으로 잰다
     const screenPlane = new THREE.Plane();
     const viewDirection = new THREE.Vector3();
     const intersection = new THREE.Vector3();
@@ -156,9 +157,14 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
         while (o && !o.userData?.vpId) o = o.parent;
         pick = o?.userData?.vpId || null;
       }
-      camera.getWorldDirection(viewDirection);
-      screenPlane.setFromNormalAndCoplanarPoint(viewDirection, controls.target);
-      if (raycaster.ray.intersectPlane(screenPlane, intersection)) {
+      if (mouseUsesScreenPlane()) {
+        camera.getWorldDirection(viewDirection);
+        screenPlane.setFromNormalAndCoplanarPoint(viewDirection, controls.target);
+        if (raycaster.ray.intersectPlane(screenPlane, intersection)) pos = [intersection.x, intersection.y, intersection.z];
+      } else if (hits.length > 0) {
+        // VPyLab 규칙: 물체 위면 그 표면의 점, 아니면 z=0 평면과의 교점
+        pos = [hits[0].point.x, hits[0].point.y, hits[0].point.z];
+      } else if (raycaster.ray.intersectPlane(groundPlane, intersection)) {
         pos = [intersection.x, intersection.y, intersection.z];
       }
       return { pos, pick };

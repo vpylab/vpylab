@@ -34,18 +34,22 @@ GlowScript의 컴파일러가 받아들이는데 파이썬이 문법 오류로 �
 | 줄 맨 앞 `\|+sphere(...)` | 앞 줄 표식과 이어져 `sphere(...)`가 실행됨 | 같음 |
 | `box(1=vector(...))` | 쓸모없는 속성 `"1"` | 그 인자를 뺌 |
 
-표식 줄이 있는 코드(`Web VPython …`)에서만 다음도 GlowScript처럼 합니다.
+표식 줄이 있는 코드(`Web VPython …`)에서만 다음도 GlowScript처럼 합니다. 표식이 없는 VPyLab 코드는 지금까지의 VPyLab 모양·규칙 그대로입니다(2026-12-04 관리자 결정: VPyLab 기본 모양이 더 보기 좋으면 GlowScript 코드에만 적용).
 
 - 글자와 다른 값을 더하면 이어 붙임: `'ab' + ['x', 'y']` → `'ab[x, y]'` (글자가 들어갈 수 있는 `+`만 바꿈)
 - 없는 속성을 읽으면 오류 대신 `None` (예: `scene.mouse.clicked`) — 콘솔에 알림
 - 검은 배경에서 시작 (`canvas()`도). 조명은 VPyLab 기본값을 씁니다(three.js 재질에 맞춘 값).
+- 기본 모양: label은 상자·반투명 배경(GlowScript), arrow는 굵기 자동·네모 화살대·사각뿔 머리, ring(radius=r)의 두께 0.1×r.
+  VPyLab 코드는 글자만 있는 label, 둥근 화살대·원뿔 머리(굵기 0.1), 두께 0.1. GlowScript 옵션(label의 `xoffset`·`box` 등,
+  arrow의 `headwidth`·`headlength`·`round`)을 쓰면 VPyLab 코드에서도 그 물체만 GlowScript 모양이 됩니다.
+- `scene.mouse.pos`: scene.center를 지나고 화면과 나란한 평면 위의 점. VPyLab 코드는 도형 표면, 없으면 z=0 평면(기존 규칙).
 
 ### 엔진 (`vpython-api.py`, `vpython-bridge.js`)
 
-- **도형 크기**: sphere `size`(지름이 다르면 타원 모양, `radius` = size.y/2), cylinder·cone `size` = (길이, 지름, 지름)과 타원 단면(up 기준), ring `radius`만 주면 두께 0.1×radius, arrow 굵기·머리 자동(길이의 0.1배, 2배, 3배)과 네모 화살대·사각뿔 머리(`round=True`면 원기둥·원뿔). 인자 적용 순서도 GlowScript와 같습니다(radius → axis → size → length).
-- **label**: GlowScript와 같은 상자·테두리(5px)·배경(캔버스 배경, 불투명도 0.66)·xoffset/yoffset 선·글꼴·정렬·`pixel_pos`. 글자색을 정하지 않으면 배경에 따라 검정/흰색.
+- **도형 크기**: sphere `size`(지름이 다르면 타원 모양, `radius` = size.y/2), cylinder·cone `size` = (길이, 지름, 지름)과 타원 단면(up 기준), ring `size`, arrow `size`·`headwidth`·`headlength`·`round`(GlowScript 치수 규칙). 인자 적용 순서도 GlowScript와 같습니다(radius → axis → size → length).
+- **label**: GlowScript와 같은 상자·테두리(5px)·배경(캔버스 배경, 불투명도 0.66)·xoffset/yoffset 선·글꼴·정렬·`pixel_pos`. 글자색을 정하지 않으면 배경에 따라 검정/흰색. (기본 모양은 위의 표식 규칙을 따름)
 - **궤적**: `make_trail`·`trail_color`·`trail_type`·`trail_radius`·`retain`·`interval`·`pps`를 만든 뒤에도 바꿈(compound 포함). `trail_radius`와 `curve(radius=r)`는 관으로 그림.
-- **마우스·이벤트**: `scene.mouse.pos`는 scene.center를 지나고 화면과 나란한 평면 위의 점, `shift`·`ctrl`·`alt`, `mouseenter`·`mouseleave`·`resize`·`redraw`·`draw_complete`, 이벤트의 `press`·`release`·`pageX`·`pageY`.
+- **마우스·이벤트**: `scene.mouse.pos`의 GlowScript 규칙(표식 코드), `shift`·`ctrl`·`alt`, `mouseenter`·`mouseleave`·`resize`·`redraw`·`draw_complete`, 이벤트의 `press`·`release`·`pageX`·`pageY`.
 - **이름**: `display`, `gdisplay`·`vp_graph`, `series()`, `ghistogram`(GlowScript와 같은 오류), `set_crosshairs_disabled`, `update()`, `version`, `glowVersion()`, `download()`, `read_local_file()`, `console.log`, `alert`, `print_anchor`, `from visual import *`, `color.to_html`·`to_html_rgba`·`blend`, `canvas.selected`·`canvas.all`, `paths.octagon`, 벡터 `add`·`sub`·`multiply`·`divide`·`equals`, `v.mag`·`v.mag2`·`v.hat` 대입, `scene.axis`·`capture()`·`trigger()`, `obj.bounding_box()`·`light_in_world()`, 만들 때 준 다른 이름(`sphere(v=vec(2,0,0))`)은 속성.
 - **위젯**: slider `min`·`max`·`step`·`length`·`text`, 위젯 `visible`·`text`, radio `checked`(같은 이름끼리 하나), button `color`·`background`, bind 없는 `winput()`은 입력을 기다려 값을 돌려줌.
 - **그래프**: `logx`·`logy`, `scroll`, `foreground`·`background`, 눈금·격자·범례, 만든 뒤 제목·범위 바꾸기, gcurve `markers`·`dot`, `interval`, 막대 `delta`.

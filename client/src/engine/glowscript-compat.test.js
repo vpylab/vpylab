@@ -86,7 +86,8 @@ print(L.text, scene.mouse.clicked)`);
 
 describe.skipIf(!pythonAvailable)('GlowScript 코드 — 도형 크기와 속성', { timeout: 60_000 }, () => {
   it('sphere·cylinder·cone·ring·arrow의 size를 GlowScript 규칙으로 읽는다', () => {
-    const result = run(`s = sphere(size=vec(6,2,6))
+    const result = run(`Web VPython 3.2
+s = sphere(size=vec(6,2,6))
 c = cylinder(size=vec(4,2,1), axis=vec(0,1,0))
 k = cone(size=vec(3,1,1))
 r = ring(radius=5)
@@ -109,8 +110,24 @@ print(ball.v, ball.mass, ball.make_trail, ball.trail_color)`);
     expect(result.commands.some((cmd) => cmd.action === 'trail_attach' && cmd.trail_color[1] === 1)).toBe(true);
   });
 
-  it('label은 GlowScript 기본값(상자·테두리·배경 불투명도)과 옵션을 보낸다', () => {
-    const result = run("L = label(text='hi', xoffset=20, yoffset=10)\nL.box = False\nprint(L.height, L.border, L.opacity)");
+  it('표식 없는 VPyLab 코드는 label·arrow·ring·마우스 규칙이 VPyLab 기본 그대로다', () => {
+    const result = run(`L = label(text='hi')
+a = arrow(axis=vec(5,0,0))
+r = ring(radius=5)
+print(L.height, L.box, L.color, a.shaftwidth, r.thickness)`);
+    expect(result.error).toBeNull();
+    expect(result.stdout).toBe('16 False <1, 1, 1> 0.1 0.1\n');
+    expect(creates(result, 'label')[0]).not.toHaveProperty('glow');
+    expect(creates(result, 'arrow')[0].style).toBe('vpylab');
+    expect(result.commands.some((cmd) => cmd.property === 'mouse_plane')).toBe(false);
+    // GlowScript 옵션을 쓰면 그 라벨은 GlowScript 모양이 된다
+    const switched = run("L = label(text='hi')\nL.xoffset = 20\nprint(L.box, L.height)");
+    expect(switched.stdout).toBe('True 15\n');
+    expect(switched.commands.some((cmd) => cmd.action === 'update' && cmd.glow === true && cmd.box === true)).toBe(true);
+  });
+
+  it('GlowScript 코드의 label은 GlowScript 기본값(상자·테두리·배경 불투명도)과 옵션을 보낸다', () => {
+    const result = run("Web VPython 3.2\nL = label(text='hi', xoffset=20, yoffset=10)\nL.box = False\nprint(L.height, L.border, L.opacity)");
     expect(result.error).toBeNull();
     expect(result.stdout).toBe('15 5 0.66\n');
     const create = creates(result, 'label')[0];
@@ -118,8 +135,10 @@ print(ball.v, ball.mass, ball.make_trail, ball.trail_color)`);
     expect(result.commands.some((cmd) => cmd.action === 'update' && cmd.box === false)).toBe(true);
   });
 
-  it('표식 있는 코드는 GlowScript처럼 검은 배경에서 시작한다', () => {
-    expect(run('Web VPython 3.2\nprint(scene.background)').stdout).toBe('<0, 0, 0>\n');
+  it('표식 있는 코드는 GlowScript처럼 검은 배경과 화면 평면 마우스 규칙으로 시작한다', () => {
+    const glow = run('Web VPython 3.2\nprint(scene.background)');
+    expect(glow.stdout).toBe('<0, 0, 0>\n');
+    expect(glow.commands).toEqual(expect.arrayContaining([{ action: 'scene', property: 'mouse_plane', value: 'screen' }]));
     expect(run('print(scene.background)').stdout).not.toBe('<0, 0, 0>\n');
   });
 });

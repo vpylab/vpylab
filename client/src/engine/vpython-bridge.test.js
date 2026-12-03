@@ -632,7 +632,7 @@ describe('vpython-bridge: processBatch', () => {
 
   it('arrow axis 갱신 시 화살대/화살촉 길이가 새 |axis|를 반영한다', () => {
     processBatch([
-      { action: 'create', id: 'ar_1', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [1, 0, 0], shaftwidth: 0.1 },
+      { action: 'create', id: 'ar_1', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [1, 0, 0], shaftwidth: 0.1, style: 'glowscript' },
       { action: 'update', id: 'ar_1', axis: [0, 5, 0] },
     ], scene);
 
@@ -648,10 +648,25 @@ describe('vpython-bridge: processBatch', () => {
     [0.3, 0.2 / Math.SQRT2, 0.2 / Math.SQRT2].forEach((value, i) => expect(head.geometry.scaled[i]).toBeCloseTo(value));
   });
 
+  it('VPyLab 기본 arrow는 둥근 화살대(길이의 0.8)와 원뿔 머리(길이의 0.2, 반지름 = 굵기×1.5)다', () => {
+    processBatch([
+      { action: 'create', id: 'ar_v', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [5, 0, 0], shaftwidth: 0.1, style: 'vpylab' },
+    ], scene);
+    const [shaft, head] = getMesh('ar_v').children;
+    expect(shaft.geometry.type).toBe('CylinderGeometry');
+    expect(shaft.geometry.parameters.height).toBeCloseTo(4);
+    expect(shaft.geometry.parameters.radiusTop).toBeCloseTo(0.05);
+    expect(shaft.geometry.translation[0]).toBeCloseTo(2);
+    expect(head.geometry.type).toBe('ConeGeometry');
+    expect(head.geometry.parameters.radius).toBeCloseTo(0.15);
+    expect(head.geometry.parameters.height).toBeCloseTo(1);
+    expect(head.geometry.translation[0]).toBeCloseTo(4.5);
+  });
+
   it('arrow는 GlowScript처럼 굵기를 주지 않으면 길이에 맞춰 자동으로 정하고 round면 둥글게 그린다', () => {
     processBatch([
-      { action: 'create', id: 'ar_auto', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [10, 0, 0], shaftwidth: 0 },
-      { action: 'create', id: 'ar_round', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [10, 0, 0], shaftwidth: 0, round: true },
+      { action: 'create', id: 'ar_auto', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [10, 0, 0], shaftwidth: 0, style: 'glowscript' },
+      { action: 'create', id: 'ar_round', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [10, 0, 0], shaftwidth: 0, round: true, style: 'glowscript' },
     ], scene);
     const [shaft, head] = getMesh('ar_auto').children;
     expect(shaft.geometry.parameters).toEqual({ width: 7, height: 1, depth: 1 }); // 굵기 1, 머리 길이 3
@@ -687,7 +702,7 @@ describe('vpython-bridge: processBatch', () => {
 
   it('arrow shaftwidth 갱신 시 굵기가 재반영된다', () => {
     processBatch([
-      { action: 'create', id: 'ar_2', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [4, 0, 0], shaftwidth: 0.1 },
+      { action: 'create', id: 'ar_2', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [4, 0, 0], shaftwidth: 0.1, style: 'glowscript' },
       { action: 'update', id: 'ar_2', shaftwidth: 0.5 },
     ], scene);
 
