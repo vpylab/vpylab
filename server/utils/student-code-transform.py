@@ -29,9 +29,12 @@ scene.waitfor·scene.capture를 대기 함수로 두고 사용자 함수 전부�
 """
 import ast
 import inspect
+import io
 import math
 import operator
+import re
 import time
+import tokenize
 
 # 바로 부르는 코루틴 이름 (vpython-api.py에서 async def로 정의)
 BLOCKING_NAMES = frozenset({'rate', 'sleep', '악기', '음표', 'play_note_and_wait', '화음', 'input'})
@@ -766,10 +769,211 @@ def _label(call):
         return '대기 함수'
 
 
+# === GlowScript(Web VPython) 코드 호환 ===
+# glowscript.org의 컴파일러(RapydScript)는 CPython이 문법 오류로 막는 몇 가지 쓰기를 받아들인다.
+# 학생 작품이 glowscript.org에서처럼 돌도록, 파싱 전에 아래 경우만 같은 뜻의 파이썬으로 고친다.
+# 줄 수는 바꾸지 않으므로 오류·경고의 줄 번호는 학생이 쓴 줄 그대로다. 고친 곳은 경고로 알린다.
+# 그 밖의 문법 오류는 고치지 않고 그대로 올린다(glowscript.org에서도 오류인 코드다).
+
+# 첫 줄의 버전 표식: "Web VPython 3.2", "GlowScript 3.2 VPython", "GlowScript 2.9 VPython" 등
+_GLOWSCRIPT_HEADER = re.compile(
+    r'^[ \t]*(?:Web[ \t]*VPython(?:[ \t]+\d+(?:\.\d+)*)?|GlowScript[ \t]+\d+(?:\.\d+)*(?:[ \t]+(?:VPython|RapydScript))?)[ \t]*(?:#.*)?$',
+    re.IGNORECASE)
+_MAX_REPAIRS = 200
+
+
+def strip_glowscript_header(source):
+    """첫 번째 내용 줄이 GlowScript 버전 표식이면 빈 줄로 바꾼다. (새 코드, 표식이 있었는지)"""
+    lines = source.split('\n')
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if _GLOWSCRIPT_HEADER.match(line):
+            lines[i] = ''
+            return '\n'.join(lines), True
+        break
+    return source, False
+
+
+def _line_starts(source):
+    starts = [0]
+    for i, ch in enumerate(source):
+        if ch == '\n':
+            starts.append(i + 1)
+    return starts
+
+
+def _safe_tokens(source):
+    """앞에서부터 읽을 수 있는 데까지의 토큰. 뒤쪽에 문법 오류가 있어도 그 앞 토큰은 돌려준다."""
+    tokens = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            tokens.append(tok)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return tokens
+
+
+_SKIP_TOKENS = (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT)
+
+
+def _enclosing_call(source, tokens, position):
+    """position(절대 위치)을 품은 가장 안쪽 호출 괄호. (여는 토큰 번호, 닫는 토큰 번호) 또는 None"""
+    starts = _line_starts(source)
+    absolute = lambda pos: starts[pos[0] - 1] + pos[1]
+    stack = []
+    target = None
+    for i, tok in enumerate(tokens):
+        if absolute(tok.start) >= position and target is None:
+            target = stack[-1] if stack else None
+            if target is None:
+                return None
+        if tok.type == tokenize.OP and tok.string in '([{':
+            stack.append(i)
+        elif tok.type == tokenize.OP and tok.string in ')]}':
+            if not stack:
+                return None
+            opened = stack.pop()
+            if target is not None and opened == target:
+                if tokens[opened].string != '(':
+                    return None
+                prev = tokens[opened - 1] if opened else None
+                is_call = prev is not None and (prev.type == tokenize.NAME and prev.string not in _KEYWORDS_BEFORE_PAREN
+                                                or prev.string in (')', ']') or prev.type == tokenize.STRING)
+                return (opened, i) if is_call else None
+    return None
+
+
+_KEYWORDS_BEFORE_PAREN = frozenset({'if', 'elif', 'while', 'for', 'in', 'not', 'and', 'or', 'return', 'yield',
+                                    'assert', 'del', 'lambda', 'await', 'is', 'else', 'with', 'from', 'import'})
+
+
+def _split_args(tokens, opened, closed):
+    """호출 괄호 안의 인자를 최상위 쉼표로 나눈다. 인자마다 (첫 토큰 번호, 끝 토큰 번호)"""
+    args, depth, first = [], 0, None
+    for i in range(opened + 1, closed):
+        tok = tokens[i]
+        if tok.type == tokenize.OP and tok.string in '([{':
+            depth += 1
+        elif tok.type == tokenize.OP and tok.string in ')]}':
+            depth -= 1
+        if depth == 0 and tok.type == tokenize.OP and tok.string == ',':
+            if first is not None:
+                args.append((first, last))
+            first = None
+            continue
+        if tok.type in _SKIP_TOKENS:
+            continue
+        if first is None:
+            first = i
+        last = i
+    if first is not None:
+        args.append((first, last))
+    return args
+
+
+def _is_keyword_arg(tokens, arg):
+    first, last = arg
+    return (last > first and tokens[first].type == tokenize.NAME
+            and tokens[first + 1].type == tokenize.OP and tokens[first + 1].string == '=')
+
+
+def _repair_positional_after_keyword(source, error):
+    """f(a=1, [x, y]) → f([x, y], a=1). RapydScript는 위치 인자를 순서대로, 이름 인자를 따로 모아 넘긴다."""
+    if error.msg != 'positional argument follows keyword argument' or not error.lineno:
+        return None
+    starts = _line_starts(source)
+    position = starts[error.lineno - 1] + max(0, (error.offset or 1) - 1)
+    tokens = _safe_tokens(source)
+    call = _enclosing_call(source, tokens, position)
+    if call is None:
+        return None
+    opened, closed = call
+    args = _split_args(tokens, opened, closed)
+    absolute = lambda pos: starts[pos[0] - 1] + pos[1]
+    text = lambda arg: source[absolute(tokens[arg[0]].start):absolute(tokens[arg[1]].end)]
+    named = [a for a in args if _is_keyword_arg(tokens, a) or tokens[a[0]].string == '**']
+    plain = [a for a in args if a not in named]
+    inner_start, inner_end = absolute(tokens[opened].end), absolute(tokens[closed].start)
+    rebuilt = ', '.join(text(a) for a in plain + named)
+    missing = source.count('\n', inner_start, inner_end) - rebuilt.count('\n')
+    rebuilt += '\n' * max(0, missing)
+    line = tokens[opened].start[0]
+    return (source[:inner_start] + rebuilt + source[inner_end:],
+            f"{line}번 줄: 이름을 붙인 인자(이름=값) 뒤에 값만 쓴 인자가 있습니다. "
+            "GlowScript처럼 값만 쓴 인자를 앞으로 옮겨 실행합니다. 파이썬에서는 값만 쓴 인자를 먼저 씁니다.")
+
+
+def _repair_bare_global(source, error):
+    """이름 없이 쓴 global / nonlocal 한 줄 — RapydScript는 건너뛴다."""
+    if not error.lineno or not error.msg.startswith('invalid syntax'):
+        return None
+    lines = source.split('\n')
+    line = lines[error.lineno - 1] if error.lineno <= len(lines) else ''
+    code = line.split('#', 1)[0]
+    if code.strip() not in ('global', 'nonlocal'):
+        return None
+    indent = line[:len(line) - len(line.lstrip())]
+    lines[error.lineno - 1] = indent + 'pass'
+    return ('\n'.join(lines),
+            f"{error.lineno}번 줄: 이름 없이 쓴 {code.strip()}은 GlowScript처럼 건너뜁니다. 바꿀 전역 변수 이름을 함께 쓰세요.")
+
+
+_SYNTAX_REPAIRS = (_repair_positional_after_keyword, _repair_bare_global)
+
+
+def _parse_tolerant(source, filename):
+    """ast.parse가 실패하면 GlowScript가 받아들이는 경우만 고쳐 다시 시도한다. (트리, 경고 목록)"""
+    warnings = []
+    for _ in range(_MAX_REPAIRS):
+        try:
+            return ast.parse(source, filename=filename, type_comments=False), warnings
+        except SyntaxError as error:
+            for repair in _SYNTAX_REPAIRS:
+                fixed = repair(source, error)
+                if fixed is not None:
+                    source, warning = fixed
+                    warnings.append(warning)
+                    break
+            else:
+                raise
+    return ast.parse(source, filename=filename, type_comments=False), warnings
+
+
+class _RepeatedKeywords(ast.NodeTransformer):
+    """f(radius=1, radius=2) — RapydScript는 이름 인자를 객체 하나로 모으므로 마지막 값이 남는다."""
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        last = {}
+        for i, kw in enumerate(node.keywords):
+            if kw.arg is not None:
+                last[kw.arg] = i
+        if len(last) == sum(1 for kw in node.keywords if kw.arg is not None):
+            return node
+        repeated = sorted({kw.arg for i, kw in enumerate(node.keywords) if kw.arg is not None and last[kw.arg] != i})
+        node.keywords = [kw for i, kw in enumerate(node.keywords) if kw.arg is None or last[kw.arg] == i]
+        names = ', '.join(f'{name}=' for name in repeated)
+        self.warnings.append(f"{node.lineno}번 줄: {names}를 두 번 이상 썼습니다. GlowScript처럼 마지막에 쓴 값을 씁니다.")
+        return node
+
+
+def parse_student_code(source, filename='<student>'):
+    """GlowScript 표식 줄을 지우고, GlowScript가 받아들이는 쓰기를 고쳐 파싱한다. (트리, 경고 목록)"""
+    source, _ = strip_glowscript_header(source)
+    tree, warnings = _parse_tolerant(source, filename)
+    tree = _RepeatedKeywords(warnings).visit(tree)
+    return tree, warnings
+
+
 def transform_student_code(source, filename='<student>'):
     """학생 코드를 변환한 ast.Module과 경고 목록을 돌려준다. SyntaxError는 그대로 올라간다."""
-    tree = ast.parse(source, filename=filename, type_comments=False)
+    tree, compat_warnings = parse_student_code(source, filename)
     analysis = _Analysis(tree)
+    analysis.warnings.extend(compat_warnings)
     analysis.mark_async()
     tree = _Transformer(analysis).visit(tree)
     ast.fix_missing_locations(tree)

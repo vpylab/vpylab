@@ -62,6 +62,21 @@ def _current_run_id():
         return 0
 
 
+_compat_warned = set()
+
+
+def _compat_warning(text):
+    """GlowScript처럼 실행하지만 파이썬에서는 다르게 써야 하는 곳을 콘솔에 알린다. 같은 문장은 실행마다 한 번만."""
+    key = (_current_run_id(), text)
+    if key in _compat_warned:
+        return
+    _compat_warned.add(key)
+    try:
+        js.postMessage(json.dumps({"type": "warning", "runId": key[0], "text": text}))
+    except Exception:
+        pass
+
+
 def _new_id(canvas_obj=None):
     global _object_counter
     _object_counter += 1
@@ -75,7 +90,10 @@ def _new_id(canvas_obj=None):
 # === vector 클래스 ===
 class vector:
     """3차원 벡터. 물체의 pos·axis·size·color로 쓰이면 ball.pos.x += 1 처럼 성분만 바꿔도 화면에 반영된다."""
-    def __init__(self, x=0, y=0, z=0):
+    def __init__(self, x=0, y=0, z=0, *extra):
+        if extra:
+            # GlowScript(JavaScript)는 남는 인자를 버린다 — vec(10, 10, 10, 10)은 vec(10, 10, 10)
+            _compat_warning("vec()·vector()에는 숫자를 3개(x, y, z)만 넣습니다. GlowScript처럼 앞의 3개만 씁니다.")
         self._owner = None   # 이 벡터를 속성으로 가진 객체 (예: sphere)
         self._attr = None    # 그 객체에서의 속성 이름 (예: 'pos')
         if isinstance(x, vector):
@@ -583,16 +601,83 @@ class _VectorOwner:
         object.__setattr__(self, name, value)
 
 
+class _Trailable:
+    """궤적 속성 (GlowScript: 만든 뒤에도 make_trail·trail_color·trail_type·trail_radius·retain·interval·pps를
+    바꿀 수 있다). 만들 때 준 값을 기억해 두었다가 나중에 궤적을 켜거나 설정을 바꿀 때 같은 값으로 다시 붙인다."""
+
+    def _init_trail(self, kwargs):
+        self._make_trail = bool(kwargs.pop('make_trail', False))
+        self._trail_color = kwargs.pop('trail_color', None)
+        self._trail_options = {
+            'trail_type': str(kwargs.get('trail_type', 'curve')),
+            'trail_radius': float(kwargs.get('trail_radius', 0) or 0),
+            'retain': int(kwargs['retain']) if kwargs.get('retain') else 10000,
+            'interval': int(kwargs.get('interval', 1) or 1),
+            'pps': float(kwargs.get('pps', 0) or 0),
+        }
+        self._trail_started = self._make_trail
+
+    def _send_trail_attach(self):
+        """지금 설정으로 궤적을 붙이거나(처음) 색·길이를 갱신한다. 이미 그린 점은 지우지 않는다."""
+        color_value = self._trail_color if isinstance(self._trail_color, vector) else self._color
+        _add_command({
+            "action": "trail_attach",
+            "id": self._id,
+            "trail_color": color_value.to_list() if color_value is not None else None,
+            "pos": self._pos.to_list(),
+            **self._trail_options,
+        })
+        self._trail_started = True
+
+    @property
+    def make_trail(self):
+        return bool(self._make_trail)
+
+    @make_trail.setter
+    def make_trail(self, value):
+        value = bool(value)
+        if value and not self._trail_started:
+            self._send_trail_attach()
+        self._make_trail = value
+
+    @property
+    def trail_color(self):
+        return self._trail_color if self._trail_color is not None else self._color
+
+    @trail_color.setter
+    def trail_color(self, value):
+        self._trail_color = _coerce_vector(value, color.white)
+        if self._trail_started:
+            self._send_trail_attach()
+
+    def _trail_option_property(name, cast):
+        def getter(self):
+            return self._trail_options[name]
+
+        def setter(self, value):
+            self._trail_options[name] = cast(value)
+            if self._trail_started:
+                self._send_trail_attach()
+        return property(getter, setter)
+
+    trail_type = _trail_option_property('trail_type', str)
+    trail_radius = _trail_option_property('trail_radius', lambda v: float(v or 0))
+    retain = _trail_option_property('retain', lambda v: int(v) if v and v > 0 else 10000)
+    interval = _trail_option_property('interval', lambda v: int(v or 1))
+    pps = _trail_option_property('pps', lambda v: float(v or 0))
+    del _trail_option_property
+
+
+
 # === 3D 객체 베이스 클래스 ===
-class _GObject(_VectorOwner, _Pickable):
+class _GObject(_Trailable, _VectorOwner, _Pickable):
     _vector_attrs = ('pos', 'axis', 'size', 'up', 'color', 'velocity', 'trail_color')
 
     def __init__(self, obj_type, **kwargs):
         self._id = _new_id(kwargs.get('canvas'))
         self._type = obj_type
         self._group = _group_ref(kwargs.pop('group', None))
-        self._make_trail = kwargs.pop('make_trail', False)
-        self._trail_color = kwargs.pop('trail_color', None)
+        self._init_trail(kwargs)
         pos_arg = kwargs.get('pos', None)
         if pos_arg is None:
             pos_arg = vector(0, 0, 0)
@@ -785,18 +870,22 @@ class _GObject(_VectorOwner, _Pickable):
         """객체에 궤적을 부착 (이미 있으면 색상/길이만 갱신). stop()/start()/clear()가 있는 손잡이를 돌려준다.
         type='points'면 점 궤적, interval=n이면 n번 움직일 때마다 한 점, pps=k면 초당 k점까지만 남긴다."""
         self._make_trail = True
+        self._trail_started = True
         if color is not None:
             self._trail_color = color
-        _add_command({
-            "action": "trail_attach",
-            "id": self._id,
-            "trail_color": color.to_list() if isinstance(color, vector) else None,
-            "pos": self._pos.to_list(),
+        self._trail_options.update({
             "retain": int(retain) if retain and retain > 0 else 10000,
             "trail_type": str(type),
             "pps": float(pps or 0),
             "interval": int(interval or 1),
             "trail_radius": float(radius or 0),
+        })
+        _add_command({
+            "action": "trail_attach",
+            "id": self._id,
+            "trail_color": color.to_list() if isinstance(color, vector) else None,
+            "pos": self._pos.to_list(),
+            **self._trail_options,
         })
         return _TrailHandle(self, color=color, radius=radius, retain=retain, type=type, pps=pps)
 
@@ -2093,7 +2182,7 @@ def _object_extent(obj):
     return pos.clone(), pos.clone()
 
 
-class compound(_VectorOwner, _Pickable):
+class compound(_Trailable, _VectorOwner, _Pickable):
     """여러 객체를 하나로 묶기. 묶은 뒤에는 하나의 객체처럼 pos·color·rotate()·clone()을 쓴다.
     origin은 묶음의 기준점(기본값은 경계 상자 중심)이고, pos를 지정하면 기준점이 그 자리로 옮겨진다.
     (하위 객체를 나중에 따로 바꾸려면 group()을 사용한다.)"""
@@ -2104,7 +2193,11 @@ class compound(_VectorOwner, _Pickable):
             raise AttributeError('이 compound는 다른 compound의 고정 부품입니다. 전체 객체를 바꾸거나 group을 사용하세요.')
         super().__setattr__(name, value)
 
-    def __init__(self, objects, **kwargs):
+    def __init__(self, objects, *extra, **kwargs):
+        if extra:
+            # GlowScript(JavaScript)는 두 번째 리스트부터 버린다 — 그 물체들은 묶이지 않고 따로 남는다
+            _compat_warning("compound()에는 묶을 물체를 리스트 하나에 모두 넣습니다. 예: compound([a, b, c]). "
+                            "GlowScript처럼 첫 번째 리스트만 묶고 나머지 물체는 따로 둡니다.")
         self._consumed_by_compound = False
         self._appearance_explicit = {k for k in ('emissive','shininess') if k in kwargs}
         self._id = _new_id(kwargs.get('canvas'))
@@ -2136,8 +2229,7 @@ class compound(_VectorOwner, _Pickable):
         self._shininess = self._check_unit(kwargs.get('shininess', 0.6), 'shininess')
         self._emissive = kwargs.get('emissive', False)
         self._texture = kwargs.get('texture', None)
-        self._make_trail = kwargs.pop('make_trail', False)
-        self._trail_color = kwargs.pop('trail_color', None)
+        self._init_trail(kwargs)
 
         # 하위 객체 ID 수집 — 묶인 객체는 scene.objects에서 빠진다 (GlowScript와 같음)
         sub_ids = []
@@ -2161,6 +2253,7 @@ class compound(_VectorOwner, _Pickable):
             "texture": self._texture,
             "make_trail": self._make_trail,
             "trail_color": self._trail_color.to_list() if self._trail_color else None,
+            **self._trail_options,
         }
         for key in self._appearance_explicit:
             cmd[key] = getattr(self, '_' + key)
