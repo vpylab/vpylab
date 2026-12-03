@@ -3490,10 +3490,18 @@ class _MouseState(_JsUndefined):
             return None
         return cam + ray * t
 
-    # 보조 키 상태 — VPyLab은 포인터 이벤트에서 보조 키를 읽지 않으므로 항상 False
-    alt = False
-    ctrl = False
-    shift = False
+    # 보조 키 상태 (GlowScript scene.mouse.alt·ctrl·shift) — 지금 눌린 키(keysdown)에서 읽는다
+    @property
+    def alt(self):
+        return 'alt' in keysdown()
+
+    @property
+    def ctrl(self):
+        return 'ctrl' in keysdown()
+
+    @property
+    def shift(self):
+        return 'shift' in keysdown()
 
 
 _mouse_singleton = _MouseState()
@@ -3515,12 +3523,18 @@ def _vpython_key(key):
 
 class _EventInfo:
     """on_click/on_mousedown 등에 전달되는 이벤트 객체"""
-    def __init__(self, name, pos=None, pick=None, key=None):
+    def __init__(self, name, pos=None, pick=None, key=None, shift=None, ctrl=None, alt=None):
         self.event = name
         self.pos = pos if pos is not None else vector(0, 0, 0)
         self.pick = pick
         self.raw_key = key
         self.key = _vpython_key(key)
+        # GlowScript 이벤트의 보조 키 — 마우스 이벤트는 그 순간의 값, 그 밖에는 지금 눌린 키에서 읽는다
+        held = None if None not in (shift, ctrl, alt) else set(keysdown())
+        self.shift = bool(shift) if shift is not None else 'shift' in held
+        self.ctrl = bool(ctrl) if ctrl is not None else 'ctrl' in held
+        self.alt = bool(alt) if alt is not None else 'alt' in held
+        self.which = 1 if name in ('mousedown', 'mouseup', 'click') else None
 
 
 # bind된 핸들러 저장: { event_name: [handler, ...] }
@@ -3556,6 +3570,7 @@ def _process_pending_events():
                 pos=vector(*pos) if pos else None,
                 pick=_picked_object(evt.get('pick'), evt.get('canvas_id', 'scene')),
                 key=evt.get('key'),
+                shift=evt.get('shift'), ctrl=evt.get('ctrl'), alt=evt.get('alt'),
             )
             if 'clientX' in evt:
                 info.clientX = evt['clientX']

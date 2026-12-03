@@ -42,11 +42,21 @@ import {
 import { buildExtrusionGeometry } from './extrusion-geometry';
 import { buildMeshGeometry, configureMeshMaterial, buildHelixGeometry } from './mesh-geometry';
 import {
-  pickTextSpec, rebuildText3D, applyTextLength, applyTextAppearance, unregisterText3D, updateBillboards,
+  pickTextSpec, rebuildText3D, applyTextLength, applyTextAppearance, unregisterText3D, updateBillboards as updateTextBillboards,
 } from './text3d-system';
 
 // 뷰포트가 renderer.render 직전에 부른다 — billboard 글자가 카메라를 향하게 한다
-export { updateBillboards };
+/**
+ * 렌더 직전에 뷰포트가 부른다. billboard 3D 글자를 돌리고, GlowScript처럼 scene.bind('redraw')·('draw_complete')
+ * 핸들러가 있으면 그린 화면마다 이벤트를 보낸다(묶은 핸들러가 없으면 아무것도 보내지 않는다).
+ */
+export function updateBillboards(camera, scene) {
+  updateTextBillboards(camera, scene);
+  const canvasId = scene?._vpCanvasId || 'scene';
+  for (const name of ['redraw', 'draw_complete']) {
+    if (isEventBound(name, canvasId)) postEvent({ canvas_id: canvasId, name });
+  }
+}
 
 // 메인 스레드에서 디스패치 활성화된 이벤트 이름들
 const sceneBoundEvents = new Set();

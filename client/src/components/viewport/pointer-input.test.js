@@ -56,7 +56,7 @@ describe('attachPointerInput', () => {
     el.dispatchEvent(pointer('pointerdown', { x: 12, y: 34 }));
     el.dispatchEvent(pointer('pointermove', { x: 56, y: 78 }));
     expect(opts.postEvent).toHaveBeenLastCalledWith({
-      canvas_id: 'scene', name: 'mousemove', pos: null, pick: null, clientX: 56, clientY: 78,
+      canvas_id: 'scene', name: 'mousemove', pos: null, pick: null, clientX: 56, clientY: 78, shift: false, ctrl: false, alt: false,
     });
   });
 
@@ -106,11 +106,11 @@ describe('attachPointerInput', () => {
     el.dispatchEvent(pointer('pointermove', { x: 30, y: 40 }));
     el.dispatchEvent(pointer('pointermove', { x: 70, y: 80 }));
     expect(opts.postEvent).toHaveBeenLastCalledWith({
-      canvas_id: 'scene', name: 'mousemove', pos: null, pick: null, clientX: 70, clientY: 80,
+      canvas_id: 'scene', name: 'mousemove', pos: null, pick: null, clientX: 70, clientY: 80, shift: false, ctrl: false, alt: false,
     });
     el.dispatchEvent(pointer('pointercancel'));
     expect(opts.postEvent).toHaveBeenLastCalledWith({
-      canvas_id: 'scene', name: 'mouseup', pos: [4, 5, 6], pick, clientX: 70, clientY: 80,
+      canvas_id: 'scene', name: 'mouseup', pos: [4, 5, 6], pick, clientX: 70, clientY: 80, shift: false, ctrl: false, alt: false,
     });
   });
 
@@ -125,7 +125,7 @@ describe('attachPointerInput', () => {
     el.dispatchEvent(pointer('pointerdown', { id: 2, x: 12, y: 34 }));
     el.dispatchEvent(pointer('pointercancel', { id: 2 }));
     expect(opts.postEvent).toHaveBeenLastCalledWith({
-      canvas_id: 'scene', name: 'mouseup', pos: null, pick: null, clientX: 12, clientY: 34,
+      canvas_id: 'scene', name: 'mouseup', pos: null, pick: null, clientX: 12, clientY: 34, shift: false, ctrl: false, alt: false,
     });
   });
 
