@@ -93,7 +93,7 @@ function buildFrames(P, closed, upRef) {
  * 단면을 경로를 따라 쓸어 지오메트리를 만든다.
  * @param {number[][]} path  [[x,y,z], ...]
  * @param {number[][][][]} solids  [[outer, hole, ...], ...] — 외곽선은 [[x,y], ...]
- * @param {object} options { scale, colors, color, up, showStartFace, showEndFace, startFaceColor, endFaceColor, center }
+ * @param {object} options { scale, xscale, yscale, twist, colors, color, up, showStartFace, showEndFace, startFaceColor, endFaceColor, center }
  * @returns {{ geometry: THREE.BufferGeometry, vertexColored: boolean } | null}
  */
 export function buildExtrusionGeometry(path, solids, options = {}) {
@@ -138,12 +138,21 @@ export function buildExtrusionGeometry(path, solids, options = {}) {
   const uvs = [];
   const colors = [];
 
+  // GlowScript xscale·yscale(단면 가로·세로 배율)과 twist(경로 점마다 누적한 단면 회전 각, 라디안)
+  const listAt = (list, i, fallback) => (Array.isArray(list) && list.length ? asScale(list[Math.min(i, list.length - 1)]) : fallback);
   const ringPoint = (i, x, y) => {
     const f = frames[i];
     const s = scaleAt(i);
+    let sx = x * listAt(options.xscale, i, s);
+    let sy = y * listAt(options.yscale, i, s);
+    const turn = Array.isArray(options.twist) ? Number(options.twist[Math.min(i, options.twist.length - 1)]) || 0 : 0;
+    if (turn) {
+      const c = Math.cos(turn), d = Math.sin(turn);
+      [sx, sy] = [sx * c - sy * d, sx * d + sy * c];
+    }
     const off = new THREE.Vector3()
-      .addScaledVector(f.right, x * s)
-      .addScaledVector(f.up, y * s);
+      .addScaledVector(f.right, sx)
+      .addScaledVector(f.up, sy);
     if (f.miter !== 1 && f.miterDir.lengthSq() > 0) {
       off.addScaledVector(f.miterDir, off.dot(f.miterDir) * (f.miter - 1));
     }

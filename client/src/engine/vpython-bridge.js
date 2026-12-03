@@ -35,7 +35,7 @@ import {
   createWidget, updateWidget, deleteWidget, clearWidgets, createInputPrompt, createPauseNotice,
 } from './widgets-system';
 import {
-  createGraph, deleteGraph,
+  createGraph, deleteGraph, updateGraph,
   createSeries, deleteSeries, clearSeries, plotSeries, updateSeries,
   clearGraphs2D,
 } from './graph2d-system';
@@ -1070,6 +1070,9 @@ function createObject(cmd, scene) {
       try {
         built = buildExtrusionGeometry(path, solids, {
           scale: cmd.scale,
+          xscale: cmd.xscale,
+          yscale: cmd.yscale,
+          twist: cmd.twist,
           colors: cmd.colors,
           color: cmd.color,
           up: [0, 1, 0],
@@ -1888,6 +1891,9 @@ export function processBatch(commands, scene) {
       // === 2D 그래프 ===
       case 'graph_create':
         try { createGraph(cmd); } catch (e) { console.warn('[graph create]', e); }
+        break;
+      case 'graph_update':
+        try { updateGraph(cmd); } catch (e) { console.warn('[graph update]', e); }
         break;
       case 'graph_delete':
         try { deleteGraph(cmd); } catch (e) { console.warn('[graph delete]', e); }

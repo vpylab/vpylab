@@ -3214,8 +3214,28 @@ class extrusion(_GObject):
         self._end_face_color = _coerce_vector(kwargs.pop('end_face_color', None), None)
         self._show_start_face = bool(kwargs.pop('show_start_face', True))
         self._show_end_face = bool(kwargs.pop('show_end_face', True))
-        for ignored in ('twist', 'smooth', 'xscale', 'yscale', 'shininess'):
-            kwargs.pop(ignored, None)
+        # GlowScript extrusion의 xscale·yscale(단면 가로·세로 배율)와 twist(단면 회전, 점마다 누적) — lib/glow/extrude.js
+        xscale = kwargs.pop('xscale', None)
+        yscale = kwargs.pop('yscale', None)
+        if (xscale is not None or yscale is not None) and scale != 1.0:
+            raise ValueError('One cannot specify both "scale" and "xscale" or "yscale". (scale과 xscale·yscale은 함께 쓰지 않습니다)')
+        per_point = lambda v: [float(x) for x in v] if isinstance(v, (list, tuple)) else ([float(v)] * pathlength if v is not None else None)
+        self._xscale = per_point(xscale)
+        self._yscale = per_point(yscale)
+        twist = kwargs.pop('twist', 0)
+        total, self._twist = 0.0, []
+        if isinstance(twist, (list, tuple)):
+            for value in twist:
+                total += float(value)
+                self._twist.append(total)
+        else:
+            self._twist = [float(twist) * i for i in range(pathlength)]
+        if not any(self._twist):
+            self._twist = None
+        for unsupported in ('smooth', 'smooth_joints', 'sharp_joints', 'start_normal', 'end_normal'):
+            if kwargs.pop(unsupported, None) is not None:
+                _notice_once(f'extrusion_{unsupported}',
+                             f'extrusion의 {unsupported}는 아직 모양에 반영하지 않습니다. 경로 모서리는 이어 붙여 그립니다.')
 
         # 경로 점마다 다른 색 (Conch 예제처럼 color=[v1, v2, ...])
         color_arg = kwargs.get('color', None)
@@ -3237,6 +3257,9 @@ class extrusion(_GObject):
             axis=self._axis,
             up=self._up,
             scale=self._scale,
+            xscale=self._xscale,
+            yscale=self._yscale,
+            twist=self._twist,
             colors=self._colors,
             start_face_color=self._start_face_color,
             end_face_color=self._end_face_color,
@@ -3316,6 +3339,19 @@ class graph:
         self._xmax = kwargs.get('xmax', None)
         self._ymin = kwargs.get('ymin', None)
         self._ymax = kwargs.get('ymax', None)
+        if (self._xmin is None) != (self._xmax is None):
+            raise ValueError("You must specify both xmin and xmax. (xmin과 xmax는 함께 정합니다)")
+        if (self._ymin is None) != (self._ymax is None):
+            raise ValueError("You must specify both ymin and ymax. (ymin과 ymax는 함께 정합니다)")
+        # GlowScript graph 옵션 (lib/glow/graph.js)
+        self._scroll = bool(kwargs.get('scroll', False))
+        if self._scroll and not (self._xmin is not None and self._xmin < self._xmax):
+            raise ValueError("graph(scroll=True)에는 xmin < xmax를 함께 정합니다 (GlowScript와 같음)")
+        self._logx = bool(kwargs.get('logx', False))
+        self._logy = bool(kwargs.get('logy', False))
+        self._align = kwargs.get('align', 'none')
+        self._foreground = _coerce_vector(kwargs.get('foreground'), None)
+        self._background = _coerce_vector(kwargs.get('background'), None)
         self._series = []
         _active_graphs[self._id] = self
 
@@ -3330,7 +3366,53 @@ class graph:
             "fast": self._fast,
             "xmin": self._xmin, "xmax": self._xmax,
             "ymin": self._ymin, "ymax": self._ymax,
+            "scroll": self._scroll, "logx": self._logx, "logy": self._logy, "align": self._align,
+            "foreground": self._foreground.to_list() if self._foreground else None,
+            "background": self._background.to_list() if self._background else None,
         })
+
+    def _graph_property(name, cast=lambda v: v):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            value = cast(value)
+            setattr(self, '_' + name, value)
+            _add_command({"action": "graph_update", "id": self._id,
+                          name: value.to_list() if isinstance(value, vector) else value})
+        return property(getter, setter)
+
+    # GlowScript: 만든 뒤에도 제목·범위·로그 축·색을 바꿀 수 있다
+    title = _graph_property('title', str)
+    xtitle = _graph_property('xtitle', str)
+    ytitle = _graph_property('ytitle', str)
+    xmin = _graph_property('xmin')
+    xmax = _graph_property('xmax')
+    ymin = _graph_property('ymin')
+    ymax = _graph_property('ymax')
+    logx = _graph_property('logx', bool)
+    logy = _graph_property('logy', bool)
+    scroll = _graph_property('scroll', bool)
+    foreground = _graph_property('foreground', lambda v: _coerce_vector(v, None))
+    background = _graph_property('background', lambda v: _coerce_vector(v, None))
+    del _graph_property
+
+    @property
+    def width(self):
+        return self._width
+
+    @property
+    def height(self):
+        return self._height
+
+    @property
+    def align(self):
+        return self._align
+
+    def select(self):
+        """이 그래프를 새 시리즈가 들어갈 그래프로 고른다 (GlowScript graph.select())"""
+        _active_graphs.pop(self._id, None)
+        _active_graphs[self._id] = self
 
     @staticmethod
     def get_selected():
@@ -3365,6 +3447,19 @@ class _GSeriesBase:
         self._size = float(kwargs.get('size', 2 * kwargs.get('radius', 2)))   # gdots: size는 지름, radius는 반지름
         self._label = kwargs.get('label', '')
         self._visible = kwargs.get('visible', True)
+        # GlowScript 시리즈 옵션 (lib/glow/graph.js)
+        self._options = {
+            'legend': bool(kwargs.get('legend', bool(self._label))),
+            'markers': bool(kwargs.get('markers', False)),
+            'marker_color': _coerce_vector(kwargs.get('marker_color'), None),
+            'dot': bool(kwargs.get('dot', False)),
+            'dot_color': _coerce_vector(kwargs.get('dot_color'), None),
+            'dot_radius': kwargs.get('dot_radius'),
+            'interval': int(kwargs.get('interval', -1)),
+            'delta': float(kwargs.get('delta', 1)),
+        }
+        if (self._options['markers'] or self._options['dot']) and self._kind != 'curve':
+            raise ValueError("markers·dot은 gcurve에서만 쓸 수 있습니다 (GlowScript와 같음)")
         self._data = []
         g._add_series(self)
 
@@ -3378,6 +3473,7 @@ class _GSeriesBase:
             "size": self._size,
             "label": self._label,
             "visible": self._visible,
+            **{k: (v.to_list() if isinstance(v, vector) else v) for k, v in self._options.items()},
         })
 
         if kwargs.get('data') is not None:
@@ -3474,6 +3570,41 @@ class _GSeriesBase:
     def visible(self, value):
         self._visible = bool(value)
         _add_command({"action": "graph_series_update", "id": self._id, "visible": self._visible})
+
+    def _series_option(name, cast=lambda v: v):
+        def getter(self):
+            return self._options[name]
+
+        def setter(self, value):
+            value = cast(value)
+            self._options[name] = value
+            _add_command({"action": "graph_series_update", "id": self._id,
+                          name: value.to_list() if isinstance(value, vector) else value})
+        return property(getter, setter)
+
+    legend = _series_option('legend', bool)
+    markers = _series_option('markers', bool)
+    marker_color = _series_option('marker_color', lambda v: _coerce_vector(v, None))
+    dot = _series_option('dot', bool)
+    dot_color = _series_option('dot_color', lambda v: _coerce_vector(v, None))
+    dot_radius = _series_option('dot_radius')
+    interval = _series_option('interval', int)
+    delta = _series_option('delta', float)
+    del _series_option
+
+    @property
+    def label(self):
+        return self._label
+
+    @label.setter
+    def label(self, value):
+        self._label = str(value)
+        _add_command({"action": "graph_series_update", "id": self._id, "label": self._label,
+                      "legend": self._options['legend'] or bool(self._label)})
+
+    @property
+    def graph(self):
+        return self._graph
 
     def delete(self):
         _add_command({"action": "graph_series_delete", "id": self._id})
