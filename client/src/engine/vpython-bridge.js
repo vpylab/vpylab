@@ -948,10 +948,13 @@ function createObject(cmd, scene) {
         const radii = Array.isArray(cmd.radii) ? cmd.radii.filter((r) => r > 0) : [];
         const avgRadius = radii.length ? radii.reduce((a, b) => a + b, 0) / radii.length : (cmd.radius || 0);
         const worldUnits = cmd.size_units === 'world';
+        // GlowScript points(radius=r): 기본 단위는 화면 픽셀(지름 2r px). radius가 없으면 VPyLab 기본(size) 그대로
+        const pixelRadius = !worldUnits && avgRadius > 0;
+        const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
         const pmat = new THREE.PointsMaterial({
           vertexColors: true,
-          size: worldUnits ? Math.max(2 * (avgRadius || 0.02), 1e-3) : (cmd.size ?? 5) * 0.02,
-          sizeAttenuation: true,
+          size: worldUnits ? Math.max(2 * (avgRadius || 0.02), 1e-3) : pixelRadius ? 2 * avgRadius * dpr : (cmd.size ?? 5) * 0.02,
+          sizeAttenuation: !pixelRadius,
           transparent: cmd.opacity < 1,
           opacity: cmd.opacity ?? 1,
         });

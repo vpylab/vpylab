@@ -47,6 +47,7 @@
 - VPyLab의 소리·한글 별칭 등 추가 기능은 확장으로 구분한다. Worker 네트워크·파일 접근 제한과 브라우저 자원 상한 같은 예외는 이유와 대안을 문서에 남긴다.
 - 초심자 교육자료는 AI 없이 직접 예상·실행·수정·설명하는 흐름이 기본이다. 짧은 체험은 튜토리얼, 단계 학습은 트레이닝, 실제 작품은 갤러리 안에서 제공하며 추가 최상위 메뉴를 늘리지 않는다.
 - 설계와 최근 검증 범위: docs/CREATIVE_LEARNING_AND_VPYTHON_2026-11-06.md.
+- GlowScript(Web VPython) 코드 그대로 붙여 넣기 호환, 따르지 않은 JavaScript 규칙과 이유: docs/GLOWSCRIPT_COMPAT_2026-12-03.md.
 
 - 도형 AI·compound·카메라·이동 UX의 최신 원인 분석과 검증: docs/SHAPE_CAMERA_UX_REVIEW_2026-11-07.md.
 

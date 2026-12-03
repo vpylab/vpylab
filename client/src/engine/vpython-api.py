@@ -954,6 +954,39 @@ class _GObject(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
             "texture": self._texture,
         })
 
+    # === GlowScript bounding_box()·light_in_world() ===
+    def _frame(self):
+        """물체 좌표축 (axis 방향 x, up 방향 y, 그 둘에 수직인 z) — 단위 벡터"""
+        axis = getattr(self, '_axis', None)
+        x = axis.hat if isinstance(axis, vector) and axis.mag > 0 else vector(1, 0, 0)
+        up = getattr(self, '_up', None)
+        up = up if isinstance(up, vector) and up.mag > 0 else vector(0, 1, 0)
+        y = up - x * up.dot(x)
+        if y.mag < 1e-9:
+            y = vector(0, 0, 1) - x * x.z if abs(x.y) >= 0.9 else vector(0, 1, 0) - x * x.y
+        y = y.hat
+        return x, y, x.cross(y)
+
+    def bounding_box(self):
+        """GlowScript obj.bounding_box(): 물체를 감싸는 상자의 꼭짓점 8개(세계 좌표)"""
+        size = getattr(self, 'size', None)
+        size = size if isinstance(size, vector) else vector(1, 1, 1)
+        x, y, z = self._frame()
+        # pos가 밑면에 있는 물체(cylinder·cone·pyramid·arrow·helix)는 axis 쪽으로 반만큼 옮긴 곳이 중심이다
+        center = self._pos + (x * (size.x / 2) if self._type in ('cylinder', 'cone', 'pyramid', 'arrow', 'helix') else vector(0, 0, 0))
+        corners = []
+        for sx in (-0.5, 0.5):
+            for sy in (-0.5, 0.5):
+                for sz in (-0.5, 0.5):
+                    corners.append(center + x * (sx * size.x) + y * (sy * size.y) + z * (sz * size.z))
+        return corners
+
+    def light_in_world(self, offset=None):
+        """GlowScript obj.light_in_world(offset): 물체와 함께 도는 offset(물체 좌표)을 세계 좌표로"""
+        offset = _coerce_vector(offset, vector(0, 0, 0))
+        x, y, z = self._frame()
+        return self._pos + x * offset.x + y * offset.y + z * offset.z
+
     # === 공통 메서드 ===
     def _clone_kwargs(self):
         """clone() 시 사용할 현재 속성 dict — 서브클래스에서 확장"""
@@ -1052,8 +1085,10 @@ class _AxialRound(_AxisLength):
         self._radius = 1.0
         self._radius_z = 1.0
         self._up = _coerce_vector(kwargs.pop('up', None), vector(0, 1, 0))
-        # GlowScript처럼 쓴 순서대로 적용한다(나중에 쓴 값이 이긴다)
-        for key in [k for k in kwargs if k in ('axis', 'size', 'length', 'radius')]:
+        # GlowScript init의 순서(radius → axis → size → length)로 적용한다: size는 radius와 axis 길이를, length는 size.x를 이긴다
+        for key in ('radius', 'axis', 'size', 'length'):
+            if key not in kwargs:
+                continue
             value = kwargs.pop(key)
             if key == 'axis':
                 self._axis = _coerce_vector(value, vector(1, 0, 0))
@@ -1129,9 +1164,11 @@ class sphere(_GObject):
     radius는 size.y의 절반이며, radius를 바꾸면 size가 (2r, 2r, 2r)이 된다."""
 
     def __init__(self, **kwargs):
-        # radius와 size를 함께 주면 GlowScript처럼 나중에 쓴 값이 이긴다
+        # GlowScript는 radius를 먼저, size를 나중에 적용한다(lib/glow/primitives.js init) — 둘 다 주면 size가 이긴다
         self._size = vector(2, 2, 2)
-        for key in [k for k in kwargs if k in ('radius', 'size')]:
+        for key in ('radius', 'size'):
+            if key not in kwargs:
+                continue
             value = kwargs.pop(key)
             if key == 'radius':
                 self._size = vector(2 * value, 2 * value, 2 * value)
@@ -1338,7 +1375,9 @@ class arrow(_AxisLength, _GObject):
     def __init__(self, **kwargs):
         self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1, 0, 0))
         self._up = _coerce_vector(kwargs.pop('up', None), vector(0, 1, 0))
-        for key in [k for k in kwargs if k in ('length', 'size')]:
+        for key in ('size', 'length'):   # GlowScript init 순서: axis → size → length
+            if key not in kwargs:
+                continue
             value = kwargs.pop(key)
             length = value.x if isinstance(value, vector) else float(value)
             direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
@@ -2062,6 +2101,8 @@ class _PointList(_VectorOwner, _Pickable):
                 raise ValueError("점 dict에는 'pos'가 있어야 합니다. 예: {'pos': vector(0,0,0), 'color': color.red}")
             pos = _as_point(item['pos'])
             col = _coerce_vector(item.get('color'), self._color)
+            if col.x == col.y == col.z == -1:
+                col = self._color.clone()   # GlowScript: (-1,-1,-1)은 곡선 전체 색을 쓴다는 뜻
             rad = float(item.get('radius', self._radius))
         else:
             pos = _as_point(item)
@@ -3978,8 +4019,34 @@ class button(_Widget):
 
     def __init__(self, text='Button', **kwargs):
         self._text = str(text)
+        # GlowScript button(color=글자색, background=바탕색), textcolor는 color의 옛 이름
+        self._color = _coerce_vector(kwargs.pop('color', kwargs.pop('textcolor', None)), None)
+        self._background = _coerce_vector(kwargs.pop('background', None), None)
         super().__init__(**kwargs)
-        self._emit_create({"text": self._text})
+        self._emit_create({"text": self._text,
+                           "color": self._color.to_list() if self._color else None,
+                           "background": self._background.to_list() if self._background else None})
+
+    @property
+    def color(self):
+        return self._color
+
+    @color.setter
+    def color(self, v):
+        self._color = _coerce_vector(v, None)
+        _add_command({"action": "widget_update", "id": self._id, "color": self._color.to_list() if self._color else None})
+
+    textcolor = color
+
+    @property
+    def background(self):
+        return self._background
+
+    @background.setter
+    def background(self, v):
+        self._background = _coerce_vector(v, None)
+        _add_command({"action": "widget_update", "id": self._id,
+                      "background": self._background.to_list() if self._background else None})
 
     @property
     def text(self):
@@ -4076,8 +4143,21 @@ class menu(_Widget):
 
 
 class winput(_Widget):
-    """텍스트/숫자 입력 — Enter 키 또는 blur 시 bind 호출"""
+    """텍스트/숫자 입력 — Enter 키 또는 blur 시 bind 호출.
+    GlowScript처럼 bind 없이 쓰면 x = winput(prompt='질문') 이 입력을 기다렸다가 값을 돌려준다
+    (type='numeric'이면 숫자, 'string'이면 글자). 변환기가 await를 붙인다."""
     _kind = 'winput'
+
+    def __new__(cls, prompt='', type='numeric', **kwargs):
+        if kwargs.get('bind') is None:
+            return _winput_prompt(str(prompt), str(type))
+        return super().__new__(cls)
+
+    def __await__(self):
+        # bind가 있는 winput은 위젯 그대로다 (변환기가 붙인 await는 곧바로 끝난다)
+        if False:
+            yield
+        return self
 
     def __init__(self, prompt='', type='numeric', **kwargs):
         self._prompt = str(prompt)
@@ -4105,6 +4185,19 @@ class winput(_Widget):
             return float(t)
         except ValueError:
             return None
+
+
+async def _winput_prompt(prompt, kind):
+    """bind 없는 winput(): 입력 칸을 띄우고 기다린다. 숫자로 읽을 수 없으면 다시 묻는다(GlowScript와 같음)."""
+    while True:
+        answer = await input(prompt)
+        if kind != 'numeric':
+            return answer
+        try:
+            value = float(answer)
+            return int(value) if value.is_integer() and 'e' not in answer.lower() and '.' not in answer else value
+        except ValueError:
+            prompt = '숫자를 입력하세요. ' + (prompt or '')
 
 
 # === scene 객체 (카메라/배경 제어) ===
@@ -4719,6 +4812,9 @@ def _make_canvas(**kwargs):
     if _glowscript_defaults and 'background' not in kwargs:
         result.background = color.black   # GlowScript 캔버스의 기본 배경
     for key, value in kwargs.items():
+        if key in ('aria_label', 'caption_aria_live', 'title_aria_live'):
+            object.__setattr__(result, key, value)   # 화면 읽기 프로그램용 설명 — 값만 기억한다
+            continue
         setattr(result, key, value)
     return result
 
@@ -4762,6 +4858,10 @@ class attach_arrow:
         self._active = True
         self._last = None
         kwargs = {'pos': obj.pos, 'axis': self._axis()}
+        if shaftwidth is None:
+            # GlowScript attach_arrow: 화살대 굵기 기본값은 물체 크기(size.y)의 절반
+            size = getattr(obj, 'size', None)
+            shaftwidth = 0.5 * size.y if isinstance(size, vector) else None
         if shaftwidth is not None:
             kwargs['shaftwidth'] = shaftwidth
         kwargs['color'] = color if color is not None else obj.color

@@ -1,3 +1,5 @@
+> 최신: [GlowScript 코드 호환 (2026-12-03)](GLOWSCRIPT_COMPAT_2026-12-03.md) — 첫 줄 표식, GlowScript 문법 허용, 도형 크기·label·그래프·텍스처, 내려받은 HTML이 편집기와 같은 엔진.
+
 > 최신 상태는 [2026년 11월 6일 호환성 분석과 개선](COMPATIBILITY_AUDIT_2026-11-06.md)을 확인하세요. 아래 내용은 2026년 10월 29일 당시의 기록이며 현재 결함 목록이 아닙니다.
 
 # GlowScript VPython 호환성 점검 보고서

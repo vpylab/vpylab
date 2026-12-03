@@ -1,3 +1,7 @@
+function cssRgb(rgb) {
+  return `rgb(${rgb.map((v) => Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 255)).join(', ')})`;
+}
+
 export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
   // 위젯 패널 DOM 컨테이너
   let panelEl = null;
@@ -83,6 +87,9 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
         inputEl = document.createElement('button');
         inputEl.type = 'button';
         inputEl.textContent = String(cmd.text ?? 'Button');
+        // GlowScript button(color=글자색, background=바탕색)
+        if (Array.isArray(cmd.color)) inputEl.style.color = cssRgb(cmd.color);
+        if (Array.isArray(cmd.background)) inputEl.style.background = cssRgb(cmd.background);
         inputEl.addEventListener('click', () => {
           postEvent({ name: 'widget', widget: cmd.id });
         });
@@ -329,6 +336,10 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
     }
     if (cmd.checked !== undefined && w.kind === 'radio' && w.input) {
       w.input.checked = Boolean(cmd.checked);
+    }
+    if (w.kind === 'button' && w.input) {
+      if ('color' in cmd) w.input.style.color = Array.isArray(cmd.color) ? cssRgb(cmd.color) : '';
+      if ('background' in cmd) w.input.style.background = Array.isArray(cmd.background) ? cssRgb(cmd.background) : '';
     }
     if (cmd.disabled !== undefined && w.input) {
       w.input.disabled = Boolean(cmd.disabled);
