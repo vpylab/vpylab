@@ -5,7 +5,7 @@ import CameraSystem from './camera-system';
 vi.mock('./chart-system', () => ({ renderChart: vi.fn(), clearCharts: vi.fn() }));
 vi.mock('./sound-system', () => ({ processSoundCommand: vi.fn(), setNotePlayCallback: vi.fn(), setSoundEventCallback: vi.fn() }));
 
-import { clearScene, getMesh, processBatch } from './vpython-bridge';
+import { clearScene, getMesh, processBatch, refreshDefaultLabels } from './vpython-bridge';
 
 describe('VPython label 화면 글자', () => {
   let scene;
@@ -142,5 +142,56 @@ describe('VPython label 화면 글자', () => {
     expect(after.center).toEqual(before.center);
     expect(after.size).toEqual(before.size);
     expect(after.radius).toBe(before.radius);
+  });
+
+  describe('글자색을 정하지 않은 라벨', () => {
+    // 마지막으로 그린 캔버스의 글자색 (배경을 먼저 칠하고 글자를 칠하므로 마지막 fillStyle이 글자색)
+    const textColor = () => contexts[contexts.length - 1].fillStyle;
+    const BLACK = 'rgba(0, 0, 0, 1)';
+    const WHITE = 'rgba(255, 255, 255, 1)';
+
+    it('밝은 배경(밝은 테마)에서는 검정, 어두운 배경에서는 흰색으로 그린다', () => {
+      scene.background = new THREE.Color(0xf7f8fa);
+      createLabel({ color: null });
+      expect(textColor()).toBe(BLACK);
+      clearScene(scene);
+      scene.background = new THREE.Color(0x0d1117);
+      createLabel({ color: null });
+      expect(textColor()).toBe(WHITE);
+    });
+
+    it('라벨 배경을 주면 캔버스가 아니라 그 배경을 보고 고른다', () => {
+      scene.background = new THREE.Color(0xf7f8fa);
+      createLabel({ color: null, background: [0, 0, 0.5] });
+      expect(textColor()).toBe(WHITE);
+      clearScene(scene);
+      scene.background = new THREE.Color(0x000000);
+      createLabel({ color: null, background: [1, 1, 0] });
+      expect(textColor()).toBe(BLACK);
+    });
+
+    it('학생이 정한 글자색은 배경과 상관없이 그대로 쓴다', () => {
+      scene.background = new THREE.Color(0xf7f8fa);
+      createLabel({ color: [1, 1, 1] });
+      expect(textColor()).toBe(WHITE);
+      const count = contexts.length;
+      refreshDefaultLabels(scene);
+      expect(contexts).toHaveLength(count);
+    });
+
+    it('scene.background를 바꾸거나 편집기 테마가 바뀌면 다시 그리고, 배경이 같으면 그대로 둔다', () => {
+      scene.background = new THREE.Color(0xf7f8fa);
+      const sprite = createLabel({ color: null });
+      expect(textColor()).toBe(BLACK);
+      processBatch([{ action: 'scene', property: 'background', value: [0, 0, 0] }], scene);
+      expect(textColor()).toBe(WHITE);
+      const texture = sprite.material.map;
+      refreshDefaultLabels(scene);   // 배경이 그대로면 텍스처를 새로 만들지 않는다
+      expect(sprite.material.map).toBe(texture);
+      scene.background = new THREE.Color(0xffffff);   // 테마 전환(Viewport3D)
+      refreshDefaultLabels(scene);
+      expect(textColor()).toBe(BLACK);
+      expect(sprite.material.map).not.toBe(texture);
+    });
   });
 });

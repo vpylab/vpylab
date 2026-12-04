@@ -40,7 +40,8 @@ GlowScript의 컴파일러가 받아들이는데 파이썬이 문법 오류로 �
 - 없는 속성을 읽으면 오류 대신 `None` (예: `scene.mouse.clicked`) — 콘솔에 알림
 - 검은 배경에서 시작 (`canvas()`도). 조명은 VPyLab 기본값을 씁니다(three.js 재질에 맞춘 값).
 - 기본 모양: label은 상자·반투명 배경(GlowScript), arrow는 굵기 자동·네모 화살대·사각뿔 머리, ring(radius=r)의 두께 0.1×r.
-  VPyLab 코드는 글자만 있는 label, 둥근 화살대·원뿔 머리(굵기 0.1), 두께 0.1. GlowScript 옵션(label의 `xoffset`·`box` 등,
+  VPyLab 코드는 글자만 있는 label, 둥근 화살대·원뿔 머리(굵기 0.1), 두께 0.1. label 글자색을 정하지 않으면 두 모양 모두
+  뒤(label 배경, 없으면 화면 배경)가 밝을 때 검정, 어두울 때 흰색입니다(2026-12-04: 밝은 테마에서 흰 글자가 안 보이던 문제). GlowScript 옵션(label의 `xoffset`·`box` 등,
   arrow의 `headwidth`·`headlength`·`round`)을 쓰면 VPyLab 코드에서도 그 물체만 GlowScript 모양이 됩니다.
 - `scene.mouse.pos`: scene.center를 지나고 화면과 나란한 평면 위의 점. VPyLab 코드는 도형 표면, 없으면 z=0 평면(기존 규칙).
 

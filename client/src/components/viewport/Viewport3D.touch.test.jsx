@@ -49,6 +49,7 @@ vi.mock('../../engine/vpython-bridge', () => ({
   updateBillboards: vi.fn(),
   registerCanvasScene: vi.fn(),
   mouseUsesScreenPlane: () => false,   // VPyLab 규칙(물체 표면, 없으면 z=0 평면)
+  refreshDefaultLabels: vi.fn(),
 }));
 vi.mock('./AudioNoteIndicator', () => ({ default: () => null }));
 

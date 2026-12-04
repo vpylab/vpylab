@@ -116,8 +116,11 @@ a = arrow(axis=vec(5,0,0))
 r = ring(radius=5)
 print(L.height, L.box, L.color, a.shaftwidth, r.thickness)`);
     expect(result.error).toBeNull();
-    expect(result.stdout).toBe('16 False <1, 1, 1> 0.1 0.1\n');
+    // 글자색을 정하지 않으면 None을 보내고, 화면이 배경 밝기에 맞춰 검정·흰색을 고른다
+    expect(result.stdout).toBe('16 False None 0.1 0.1\n');
     expect(creates(result, 'label')[0]).not.toHaveProperty('glow');
+    expect(creates(result, 'label')[0].color).toBeNull();
+    expect(creates(run("label(text='hi', color=color.red)"), 'label')[0].color).toEqual([1, 0, 0]);
     expect(creates(result, 'arrow')[0].style).toBe('vpylab');
     expect(result.commands.some((cmd) => cmd.property === 'mouse_plane')).toBe(false);
     // GlowScript 옵션을 쓰면 그 라벨은 GlowScript 모양이 된다

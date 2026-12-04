@@ -1674,7 +1674,8 @@ class helix(_GObject):
 # === 새 프리미티브: label (3D 텍스트 라벨) ===
 class label(_Pickable, _JsUndefined):
     """화면에 늘 똑바로 보이는 글자.
-    - VPyLab 기본: 글자만 그린다(height 16px, color 흰색, background·border 선택).
+    - VPyLab 기본: 글자만 그린다(height 16px, background·border 선택). color를 정하지 않으면 배경(background, 없으면 캔버스 배경)이
+      밝으면 검정·어두우면 흰색으로 그리고, label.color는 None이다.
     - GlowScript 코드('Web VPython' 표식)이거나 GlowScript 옵션(box·xoffset·yoffset·line·linecolor·linewidth·font·align·
       space·pixel_pos)을 쓰면 GlowScript label과 같다: pos에서 xoffset·yoffset(픽셀, 위쪽이 +)만큼 떨어진 상자를 선으로 잇고,
       기본 height 15px, box=True, border 5px, 배경은 캔버스 배경색에 opacity 0.66, 글자색은 배경이 밝으면 검정·어두우면 흰색."""
@@ -1706,8 +1707,6 @@ class label(_Pickable, _JsUndefined):
             setattr(self, '_' + name, kwargs.get(name, default))
         for name in self._VECTOR_OPTIONS:
             setattr(self, '_' + name, _coerce_vector(kwargs.get(name), None))
-        if not self._glow and self._color is None:
-            self._color = color.white.clone()   # VPyLab 기본 글자색
         if self._pixel_pos:
             _notice_once('label_pixel_pos', 'label(pixel_pos=True)는 pos를 캔버스 왼쪽 아래에서 잰 픽셀 위치로 씁니다.')
         _add_command({"action": "create", "id": self._id, "type": "label", "pos": self._pos.to_list(),
@@ -1717,7 +1716,7 @@ class label(_Pickable, _JsUndefined):
     def _shape_command(self):
         """GlowScript 모양이면 모든 옵션을, VPyLab 기본 모양이면 글자·색·높이·배경·테두리·불투명도만 보낸다."""
         if not self._glow:
-            return {"color": self._color.to_list() if isinstance(self._color, vector) else [1.0, 1.0, 1.0],
+            return {"color": self._color.to_list() if isinstance(self._color, vector) else None,
                     "height": float(self._height), "opacity": float(self._opacity),
                     "background": self._background.to_list() if isinstance(self._background, vector) else None,
                     "border": float(self._border)}
