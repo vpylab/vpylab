@@ -59,7 +59,7 @@ Owns the one Worker that all run screens share. It imports `vpython-api.py`, `st
   - Python then filters out modules that can already be imported (`sys.stdlib_module_names`, `sys.builtin_module_names`, `importlib.util.find_spec`).
   - `pyodide.loadPackagesFromImports` loads packages that come with Pyodide first; their files come from jsDelivr (`pyodide-assets.mjs` points the same-origin `pyodide-lock.json` at jsDelivr). The rest go through `micropip` from PyPI (pure-Python wheels only).
   - Each result is printed to the console (installed, not found, not usable in Pyodide, or failed); a failure does not stop the run, so the student then sees the usual `ModuleNotFoundError`. Packages installed once are remembered for later runs in the same Worker.
-  - Downloaded HTML files (`server/utils/standalone-template.js`) follow the same steps with the same rules, embedded from `server/shared/package-imports.js` (see Known rough edges).
+  - Downloaded HTML files (`server/utils/standalone-template.js`) run the same worker, so they follow the same steps with the same rules.
 - Replaces `sys.stdout` and `sys.stderr` with a bounded writer: 16,384 characters per stream per flush, flushed every 75 ms. Extra output is dropped with a notice.
 - Parses tracebacks into `{type, message, line, column, frames}` using only frames from the file name `<student>`.
 
@@ -132,6 +132,7 @@ Both editions follow three steps (decided 2026-11-12, `docs/GOOGLE_FIRST_PLAN.md
 
 Without an account (both editions):
 
+- Downloaded HTML (`server/utils/standalone-template.js`) carries the editor's own engine: `client/src/standalone/` wraps `usePyodide`, the worker, `vpython-bridge.js` and `Viewport3D` with a start button, stop/run-again and an output panel. `client/vite.standalone.config.js` bundles it (three.js stays on the pinned CDN through an import map) and `npm --prefix client run build:standalone` writes `server/shared/standalone-runtime.generated.js`, which the server and the client both read. The server deploy does not build the client, so the file is committed and CI (`build:standalone -- --check`) fails when it no longer matches the engine sources. The few site-relative URLs the engine uses (worker file, planet maps, felt samples, silent.wav) are replaced at build time by `client/scripts/standalone-runtime-plugin.mjs` with values the page carries.
 - `client/src/utils/code-file.js`: **Open file** reads a `.py` file, or an HTML file exported by VPyLab. The exported HTML carries the student code as Base64 in one line of `server/utils/standalone-template.js`; `code-file.test.js` fails if that line changes. The file is read as text and never rendered.
 - `client/src/utils/sandbox-draft.js`: the free-coding draft in `localStorage`, kept 14 days. Practice drafts from lessons stay per tab (`client/src/utils/practice-drafts.js`) so that the next student on a shared computer does not get them.
 - Share links (below).
@@ -257,7 +258,7 @@ Other workflows: `gallery-index.yml` (builds the gallery list on a schedule and 
 - Large single files: `vpython-api.py` (about 6,200 lines), `server/routes/projects.js` (over 2,000), `vpython-bridge.js` (about 1,500), `pages/Sandbox.jsx` (about 1,500), `data/examples.js` and `data/missions.js` (over 3,000 each).
 - The client imports from `server/shared/` (`vpython-bridge.js`, `utils/share.js`), so the client cannot be built without the `server/` folder.
 - `student-code-transform.py` exists twice and must be kept identical (a test enforces it).
-- The package-install rules exist twice: in `pyodide-worker.js` (a classic Worker cannot import modules) and in `server/shared/package-imports.js` for downloaded HTML. `server/utils/package-imports.test.js` checks that the lists, the Python snippets, the messages and the detection results are the same.
+- The package-install rules exist twice: in `pyodide-worker.js` (a classic Worker cannot import modules) and in `server/shared/package-imports.js`. Downloaded HTML now runs the worker itself, so only the worker copy is used at run time; `server/utils/package-imports.test.js` still checks that the two are the same.
 - Bundle size: Monaco and Three.js are split into their own chunks in `client/vite.config.js`. `docs/DEPLOY_TWO_EDITIONS.md` reports a 24 MB deploy on 2026-11-07, which includes the Pyodide files. This was not re-measured here.
 - The i18n system has two mechanisms and many two-way `ko`/`en` branches in components. See `docs/I18N_GUIDE.md`.
 - The separate entry apps (`classroom`, `training`, `month-projects`, `drive-lab`) do not call the translation functions in their main components and appear to be Korean only.

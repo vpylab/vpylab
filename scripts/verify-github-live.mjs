@@ -6,7 +6,6 @@ import { createRequire } from 'node:module';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { runInNewContext } from 'node:vm';
 import { once } from 'node:events';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -70,8 +69,7 @@ async function request(path, who, body, expected = 200) {
 }
 async function loadHtmlGenerator() {
   const { generateStandaloneHTML } = await import(pathToFileURL(join(root, 'server/utils/standalone-template.js')));
-  const transform = await readFile(join(root, 'client/src/engine/student-code-transform.py'), 'utf8');
-  return (code, title) => generateStandaloneHTML(code, title, {}, transform);
+  return (code, title) => generateStandaloneHTML(code, title);
 }
 
 try {
@@ -91,13 +89,11 @@ try {
   const codeA = 'from vpython import *\nsphere(color=color.yellow, radius=0.6)\n음표("도", 0.1)\nprint("VPYLAB_GITHUB_A")';
   const codeB = codeA.replace('color.yellow', 'color.blue').replace('GITHUB_A', 'GITHUB_B');
   const html = await loadHtmlGenerator();
-  const exportedApi = html(codeA, title).match(/const vpythonApi = (`[\s\S]*?`);/);
-  assert(exportedApi);
-  const preflight = spawnSync('python3', ['-I', join(root, 'client/src/test/run-export-python.py')], {
-    input: JSON.stringify({ api: runInNewContext(exportedApi[1]),
-      transform: await readFile(join(root, 'client/src/engine/student-code-transform.py'), 'utf8'),
-      jobs: [{ id: 'A', code: codeA }, { id: 'B', code: codeB }] }) + '\n',
-    encoding: 'utf8', timeout: 15000,
+  // 내려받는 HTML은 편집기와 같은 엔진(vpython-api.py)을 싣는다. 쓰기 전에 그 엔진으로 두 작품을 실행해 본다.
+  assert(html(codeA, title).includes('const code = decodeURIComponent(escape(atob('));
+  const preflight = spawnSync('python3', ['-I', join(root, 'client/src/test/run-vpython.py')], {
+    input: JSON.stringify([{ id: 'A', label: 'github', code: codeA }, { id: 'B', label: 'github', code: codeB }]),
+    encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
   });
   assert.equal(preflight.status, 0, preflight.stderr);
   const preflightResults = JSON.parse(preflight.stdout.trim().split('\n').at(-1));

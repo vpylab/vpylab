@@ -105,7 +105,10 @@ disk = cylinder(pos=vector(0, 3, 0), axis=vector(0, 0.05, 0), radius=0.8, color=
     params: [
       { name: 'pos',        type: 'vector',  default: 'vector(0,0,0)', desc: { ko: '시작 위치', en: 'Start position' } },
       { name: 'axis',       type: 'vector',  default: 'vector(1,0,0)', desc: { ko: '방향과 길이', en: 'Direction and length' } },
-      { name: 'shaftwidth', type: 'number',  default: '0.1',          desc: { ko: '몸통 두께', en: 'Shaft width' } },
+      { name: 'shaftwidth', type: 'number',  default: '0.1',          desc: { ko: '몸통 두께. GlowScript 코드(첫 줄 Web VPython)는 기본이 길이의 0.1배', en: 'Shaft width. In GlowScript code (first line Web VPython) the default is 0.1 × length' } },
+      { name: 'headwidth',  type: 'number',  default: '0 (자동)',     desc: { ko: 'GlowScript 옵션: 머리 너비. 쓰면 GlowScript 모양(네모 몸통·사각뿔 머리)', en: 'GlowScript option: head width. Using it switches to the GlowScript shape (square shaft, pyramid head)' } },
+      { name: 'headlength', type: 'number',  default: '0 (자동)',     desc: { ko: 'GlowScript 옵션: 머리 길이', en: 'GlowScript option: head length' } },
+      { name: 'round',      type: 'boolean', default: '—',            desc: { ko: 'GlowScript 옵션: True면 둥근 몸통과 원뿔 머리, False면 네모 몸통과 사각뿔 머리', en: 'GlowScript option: True for a round shaft and cone head, False for a square shaft and pyramid head' } },
       { name: 'color',      type: 'vector',  default: 'color.white',  desc: { ko: '색상', en: 'Color' } },
       { name: 'opacity',    type: 'number',  default: '1.0',          desc: { ko: '불투명도 (0~1)', en: 'Opacity (0–1)' } },
       { name: 'emissive',   type: 'boolean', default: 'False',        desc: { ko: '색상으로 스스로 빛나게 표시', en: 'Glow using the object color' } },
@@ -298,6 +301,7 @@ spring = helix(pos=vector(0,0,0), axis=vector(1,0,0),
       { name: 'height',     type: 'number', default: '16',            desc: { ko: '폰트 높이(px)', en: 'Font height (px)' } },
       { name: 'background', type: 'vector', default: 'None',          desc: { ko: '배경색 (선택)', en: 'Background color (optional)' } },
       { name: 'border',     type: 'number', default: '0',             desc: { ko: '테두리 두께', en: 'Border thickness' } },
+      { name: 'xoffset',    type: 'number', default: '0',             desc: { ko: 'GlowScript 옵션: pos에서 상자를 옆으로 옮길 픽셀(선으로 잇는다). box·yoffset·line·linecolor·font·align도 쓸 수 있고, 쓰면 GlowScript 모양(상자·반투명 배경)이 된다. GlowScript 코드(첫 줄 Web VPython)는 처음부터 GlowScript 모양', en: 'GlowScript option: pixels to move the box sideways from pos (joined by a line). box, yoffset, line, linecolor, font and align also work and switch to the GlowScript look (box, translucent background). GlowScript code (first line Web VPython) uses that look from the start' } },
     ],
     code: `from vpython import *
 ball = sphere(pos=vector(0,0,0), radius=0.5, color=color.blue)
@@ -1159,8 +1163,8 @@ while True:
     category: 'events',
     title: { ko: 'scene.mouse — 마우스 폴링', en: 'scene.mouse' },
     description: {
-      ko: 'scene.mouse.pos = 현재 마우스의 월드 좌표(z=0 평면 기준), .pick = 마우스 아래 도형(빈 곳은 None), .ray = 카메라에서 마우스로 향하는 단위 벡터, .project(normal=, point=/d=) = 평면에 투영한 점.',
-      en: 'scene.mouse.pos = world coords (z=0 plane), .pick = object under the cursor (None over empty space), .ray = unit vector from camera, .project(normal=, point=/d=) = point on a plane.',
+      ko: 'scene.mouse.pos = 현재 마우스의 월드 좌표(도형 위면 그 표면, 아니면 z=0 평면. GlowScript 코드는 scene.center를 지나고 화면과 나란한 평면), .pick = 마우스 아래 도형(빈 곳은 None), .ray = 카메라에서 마우스로 향하는 단위 벡터, .project(normal=, point=/d=) = 평면에 투영한 점, .shift·.ctrl·.alt = 보조 키를 누르고 있는지.',
+      en: 'scene.mouse.pos = world coords under the cursor (on an object its surface, otherwise the z=0 plane; in GlowScript code the plane through scene.center parallel to the screen), .pick = object under the cursor (None over empty space), .ray = unit vector from camera, .project(normal=, point=/d=) = point on a plane, .shift/.ctrl/.alt = modifier keys held.',
     },
     signature: "scene.mouse.pos → vector\nscene.mouse.pick → object | None\nscene.mouse.ray → vector\nscene.mouse.project(normal=vector(0,1,0), point=vector(0,0,0)) → vector | None",
     params: [],

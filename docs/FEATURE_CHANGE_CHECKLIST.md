@@ -15,7 +15,7 @@ VPyLab에 새 기능을 넣거나 기존 동작을 바꿀 때 함께 고치고 �
 | `client/src/components/editor/python-completions.js` | 점 뒤 목록(`members`), 내장 이름의 뜻(`extras`) | 편집기에서 이름이 추천되지 않음 |
 | `client/src/data/code-vocabulary.js` | 낱말 카드(뜻, 읽는 법, 설명, 예시, 영어) | 코드 아래 "단어 뜻"에 안 나옴 |
 | `client/src/i18n/catalogs/en-ui-text.json` | 화면에 보이는 한국어 문구의 영어 | 영어 화면에 한국어가 섞임. CI의 번역 키 검증이 잡습니다. |
-| `server/utils/standalone-template.js` | 내려받은 HTML의 파이썬 API와 렌더러 | 편집기에서는 되는데 내려받은 HTML·갤러리에서 안 됨 |
+| `server/shared/standalone-runtime.generated.js` | 내려받은 HTML의 실행기(편집기 엔진을 묶은 것). `npm --prefix client run build:standalone`으로 다시 만들어 커밋 | 내려받은 HTML·갤러리가 예전 엔진으로 돎. CI가 잡습니다. |
 
 규칙
 
@@ -35,7 +35,7 @@ VPyLab에 새 기능을 넣거나 기존 동작을 바꿀 때 함께 고치고 �
 - **비동기로 받는 자산**: 받는 동안의 임시 모습, 실패했을 때의 모습, 받는 중에 정지·재실행했을 때를 각각 확인합니다. `scene.waitfor('textures')`가 끝까지 기다리는지도 봅니다.
 - **셰이더를 고칠 때**: 휴대폰·태블릿에서 컴파일되는지 실제 기기에서 확인합니다.
 - **녹화와 썸네일**은 같은 캔버스를 씁니다. 캔버스 크기나 해상도를 실행 중에 바꾸면 둘 다 영향을 받습니다.
-- **내려받은 HTML**에도 같은 명령 처리가 따로 있습니다(1절의 표).
+- **내려받은 HTML**은 편집기와 같은 렌더러를 묶어 씁니다. 엔진을 고쳤으면 `npm --prefix client run build:standalone`으로 실행기를 다시 만들어 함께 커밋합니다(1절의 표). 사이트 안의 파일 주소(`/...`, `new URL(..., import.meta.url)`)를 새로 쓰면 내려받은 파일에서는 열리지 않으므로 `client/scripts/standalone-runtime-plugin.mjs`에서 바꿀 방법을 정합니다(바꿀 글자를 못 찾으면 빌드가 멈춥니다).
 
 ## 3. 소리를 바꿀 때
 
@@ -53,7 +53,7 @@ VPyLab에 새 기능을 넣거나 기존 동작을 바꿀 때 함께 고치고 �
 `Sandbox.jsx`, `usePyodide.js`, `pyodide-singleton.js`입니다.
 
 - **엔진을 받는 동안** 사용자가 시작을 누르면 어떻게 되는가. 빈 화면에 남지 않고 준비 상태가 보이는가.
-- 편집 화면, 전체 화면 실행(`?view=run`), 임베드, 갤러리, 트레이닝이 같은 엔진을 따로 감쌉니다. 한 곳만 고치지 않았는지 봅니다.
+- 편집 화면, 전체 화면 실행(`?view=run`), 임베드, 갤러리, 트레이닝, 내려받은 HTML(`client/src/standalone/`)이 같은 엔진을 따로 감쌉니다. 한 곳만 고치지 않았는지 봅니다.
 - 터치 기기 전용 분기(`isTouchPlaybackEnvironment`)를 데스크톱에서만 확인하지 않았는가.
 
 ## 5. 예제·수업 자료를 추가할 때
@@ -76,7 +76,7 @@ VPyLab에 새 기능을 넣거나 기존 동작을 바꿀 때 함께 고치고 �
 
 | 무엇 | 어떻게 |
 |---|---|
-| 자동 검사 | `client`에서 `npm run test:run`, `npm run lint`, `npm run build`. 파이썬을 실제로 돌리는 테스트는 컴퓨터가 바쁘면 시간 초과가 납니다. 그 파일만 따로 돌리거나 PR의 CI로 판정합니다. |
+| 자동 검사 | `client`에서 `npm run test:run`, `npm run lint`, `npm run build`, 엔진을 고쳤으면 `npm run build:standalone`. 파이썬을 실제로 돌리는 테스트는 컴퓨터가 바쁘면 시간 초과가 납니다. 그 파일만 따로 돌리거나 PR의 CI로 판정합니다. |
 | 운영과 같은 조건 | PR을 올리면 생기는 Vercel 미리보기 주소. 로컬 미리보기 서버에는 보안 정책이 없습니다. |
 | 두 판 | 수업용 판(Vercel)과 오픈소스 판(Cloudflare)은 설정이 다릅니다. 한쪽에서만 본 것은 그렇게 적습니다. |
 | 기기 | PC, 휴대폰 크기 화면, 가능하면 실제 아이폰·아이패드. 흉내로 확인한 것은 흉내라고 적습니다. |

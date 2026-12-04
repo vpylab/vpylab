@@ -65,6 +65,8 @@ vi.mock('three', () => {
 
   class Geometry {
     translate(x,y,z) { this.translation=[x,y,z]; return this; }
+    rotateZ(angle) { this.rotationZ = angle; return this; }
+    scale(x,y,z) { this.scaled=[x,y,z]; return this; }
     dispose() {}
   }
 
@@ -165,6 +167,7 @@ vi.mock('three', () => {
     Group,
     PointLight,
     DirectionalLight,
+    BufferGeometry: class extends Geometry {},
     SphereGeometry: class extends Geometry {
       constructor(radius) { super(); this.type = 'SphereGeometry'; this.parameters = { radius }; }
     },
@@ -629,16 +632,50 @@ describe('vpython-bridge: processBatch', () => {
 
   it('arrow axis 갱신 시 화살대/화살촉 길이가 새 |axis|를 반영한다', () => {
     processBatch([
-      { action: 'create', id: 'ar_1', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [1, 0, 0], shaftwidth: 0.1 },
+      { action: 'create', id: 'ar_1', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [1, 0, 0], shaftwidth: 0.1, style: 'glowscript' },
       { action: 'update', id: 'ar_1', axis: [0, 5, 0] },
     ], scene);
 
+    // GlowScript arrow: 굵기 0.1 → 머리 너비 0.2, 머리 길이 0.3. 화살대는 길이 - 머리 길이
     const group = getMesh('ar_1');
     const [shaft, head] = group.children;
-    expect(shaft.geometry.parameters.height).toBeCloseTo(5 * 0.8);
-    expect(shaft.position.y).toBeCloseTo(5 * 0.4);
-    expect(head.geometry.parameters.height).toBeCloseTo(5 * 0.2);
-    expect(head.position.y).toBeCloseTo(5 * 0.9);
+    expect(shaft.geometry.type).toBe('BoxGeometry');
+    expect(shaft.geometry.parameters.width).toBeCloseTo(4.7);
+    expect(shaft.geometry.parameters.height).toBeCloseTo(0.1);
+    expect(shaft.geometry.translation[0]).toBeCloseTo(2.35);
+    expect(head.geometry.type).toBe('ConeGeometry');
+    expect(head.geometry.translation[0]).toBeCloseTo(4.7);
+    [0.3, 0.2 / Math.SQRT2, 0.2 / Math.SQRT2].forEach((value, i) => expect(head.geometry.scaled[i]).toBeCloseTo(value));
+  });
+
+  it('VPyLab 기본 arrow는 둥근 화살대(길이의 0.8)와 원뿔 머리(길이의 0.2, 반지름 = 굵기×1.5)다', () => {
+    processBatch([
+      { action: 'create', id: 'ar_v', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [5, 0, 0], shaftwidth: 0.1, style: 'vpylab' },
+    ], scene);
+    const [shaft, head] = getMesh('ar_v').children;
+    expect(shaft.geometry.type).toBe('CylinderGeometry');
+    expect(shaft.geometry.parameters.height).toBeCloseTo(4);
+    expect(shaft.geometry.parameters.radiusTop).toBeCloseTo(0.05);
+    expect(shaft.geometry.translation[0]).toBeCloseTo(2);
+    expect(head.geometry.type).toBe('ConeGeometry');
+    expect(head.geometry.parameters.radius).toBeCloseTo(0.15);
+    expect(head.geometry.parameters.height).toBeCloseTo(1);
+    expect(head.geometry.translation[0]).toBeCloseTo(4.5);
+  });
+
+  it('arrow는 GlowScript처럼 굵기를 주지 않으면 길이에 맞춰 자동으로 정하고 round면 둥글게 그린다', () => {
+    processBatch([
+      { action: 'create', id: 'ar_auto', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [10, 0, 0], shaftwidth: 0, style: 'glowscript' },
+      { action: 'create', id: 'ar_round', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [10, 0, 0], shaftwidth: 0, round: true, style: 'glowscript' },
+    ], scene);
+    const [shaft, head] = getMesh('ar_auto').children;
+    expect(shaft.geometry.parameters).toEqual({ width: 7, height: 1, depth: 1 }); // 굵기 1, 머리 길이 3
+    [3, 2 / Math.SQRT2, 2 / Math.SQRT2].forEach((value, i) => expect(head.geometry.scaled[i]).toBeCloseTo(value)); // 머리 너비 2
+    const [roundShaft, roundHead] = getMesh('ar_round').children;
+    expect(roundShaft.geometry.type).toBe('CylinderGeometry');
+    expect(roundShaft.geometry.parameters.radiusTop).toBeCloseTo(0.5);
+    expect(roundHead.geometry.type).toBe('ConeGeometry');
+    expect(roundHead.geometry.parameters.radius).toBeCloseTo(1);
   });
 
   it('cylinder axis 갱신 시 geometry 높이가 새 |axis|를 반영한다', () => {
@@ -665,14 +702,27 @@ describe('vpython-bridge: processBatch', () => {
 
   it('arrow shaftwidth 갱신 시 굵기가 재반영된다', () => {
     processBatch([
-      { action: 'create', id: 'ar_2', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [4, 0, 0], shaftwidth: 0.1 },
+      { action: 'create', id: 'ar_2', type: 'arrow', pos: [0, 0, 0], color: [1, 1, 1], axis: [4, 0, 0], shaftwidth: 0.1, style: 'glowscript' },
       { action: 'update', id: 'ar_2', shaftwidth: 0.5 },
     ], scene);
 
     const group = getMesh('ar_2');
     const [shaft] = group.children;
-    expect(shaft.geometry.parameters.radiusTop).toBeCloseTo(0.25);
-    expect(shaft.geometry.parameters.height).toBeCloseTo(4 * 0.8); // 길이 유지
+    expect(shaft.geometry.parameters.height).toBeCloseTo(0.5);
+    expect(shaft.geometry.parameters.width).toBeCloseTo(4 - 1.5); // 머리 길이 = 굵기 × 3
+  });
+});
+
+describe('vpython-bridge: 새 실행의 배경', () => {
+  it('이전 실행이 바꾼 배경(GlowScript 코드의 검은 배경 등)은 다음 실행에서 테마 색으로 돌아온다', () => {
+    const scene = new THREE.Scene();
+    const theme = { r: 0.97, g: 0.97, b: 0.98, clone() { return { ...this }; } };
+    scene._themeBackground = theme;
+    scene.background = theme.clone();
+    processBatch([{ action: 'scene', property: 'background', value: [0, 0, 0] }], scene);
+    expect(scene.background.r).toBe(0);
+    clearScene(scene);
+    expect(scene.background.r).toBe(0.97);
   });
 });
 

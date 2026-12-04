@@ -8,7 +8,7 @@ export async function compatibilityFingerprint(root) {
     'scripts/compat/corpus/corpus.json', 'scripts/compat/preprocess.mjs', 'scripts/compat/static-harness.py',
     'client/src/engine/vpython-api.py', 'client/src/engine/student-code-transform.py',
     'client/src/engine/pyodide-worker.js', 'client/src/engine/vpython-bridge.js',
-    'client/src/engine/graph2d-system.js', 'server/utils/standalone-template.js',
+    'client/src/engine/graph2d-system.js', 'server/utils/standalone-template.js', 'server/shared/standalone-runtime.generated.js',
     'client/src/engine/mesh-geometry.js', 'client/src/engine/text3d-system.js', 'client/src/engine/texture-system.js',
     'client/src/engine/widgets-system.js', 'client/src/engine/camera-system.js', 'server/shared/compound-appearance.js', 'server/shared/camera-system.js', 'server/shared/primitive-geometry.js',
     'client/src/engine/pyodide-singleton.js', 'client/src/components/viewport/Viewport3D.jsx',

@@ -62,6 +62,22 @@ def _current_run_id():
         return 0
 
 
+_compat_warned = set()
+_glowscript_defaults = False   # 이번 실행이 GlowScript 표식 줄로 시작하는 코드인지
+
+
+def _compat_warning(text):
+    """GlowScript처럼 실행하지만 파이썬에서는 다르게 써야 하는 곳을 콘솔에 알린다. 같은 문장은 실행마다 한 번만."""
+    key = (_current_run_id(), text)
+    if key in _compat_warned:
+        return
+    _compat_warned.add(key)
+    try:
+        js.postMessage(json.dumps({"type": "warning", "runId": key[0], "text": text}))
+    except Exception:
+        pass
+
+
 def _new_id(canvas_obj=None):
     global _object_counter
     _object_counter += 1
@@ -75,7 +91,10 @@ def _new_id(canvas_obj=None):
 # === vector 클래스 ===
 class vector:
     """3차원 벡터. 물체의 pos·axis·size·color로 쓰이면 ball.pos.x += 1 처럼 성분만 바꿔도 화면에 반영된다."""
-    def __init__(self, x=0, y=0, z=0):
+    def __init__(self, x=0, y=0, z=0, *extra):
+        if extra:
+            # GlowScript(JavaScript)는 남는 인자를 버린다 — vec(10, 10, 10, 10)은 vec(10, 10, 10)
+            _compat_warning("vec()·vector()에는 숫자를 3개(x, y, z)만 넣습니다. GlowScript처럼 앞의 3개만 씁니다.")
         self._owner = None   # 이 벡터를 속성으로 가진 객체 (예: sphere)
         self._attr = None    # 그 객체에서의 속성 이름 (예: 'pos')
         if isinstance(x, vector):
@@ -174,12 +193,33 @@ class vector:
     def mag2(self):
         return self.x**2 + self.y**2 + self.z**2
 
+    @mag.setter
+    def mag(self, value):
+        """v.mag = 5 — 방향은 그대로 두고 길이만 바꾼다 (GlowScript와 같음)"""
+        direction = self.hat
+        self._set_components(direction._x * value, direction._y * value, direction._z * value)
+
+    @mag2.setter
+    def mag2(self, value):
+        self.mag = float(value) ** 0.5
+
     @property
     def hat(self):
         m = self.mag
         if m == 0:
             return vector(0, 0, 0)
         return self / m
+
+    @hat.setter
+    def hat(self, value):
+        """v.hat = 방향 — 길이는 그대로 두고 방향만 바꾼다 (GlowScript와 같음)"""
+        length = self.mag
+        direction = _coerce_vector(value, vector(0, 0, 0)).hat
+        self._set_components(direction._x * length, direction._y * length, direction._z * length)
+
+    def _set_components(self, x, y, z):
+        self._x, self._y, self._z = float(x), float(y), float(z)
+        self._changed()
 
     def dot(self, other):
         return self.x * other.x + self.y * other.y + self.z * other.z
@@ -190,6 +230,22 @@ class vector:
             self.z * other.x - self.x * other.z,
             self.x * other.y - self.y * other.x,
         )
+
+    # GlowScript(JavaScript) 스타일 메서드 — v.add(w), v.sub(w), v.multiply(k), v.divide(k), v.equals(w)
+    def add(self, other):
+        return self + other
+
+    def sub(self, other):
+        return self - other
+
+    def multiply(self, k):
+        return self * k
+
+    def divide(self, k):
+        return self / k
+
+    def equals(self, other):
+        return isinstance(other, vector) and self.x == other.x and self.y == other.y and self.z == other.z
 
     def to_list(self):
         return [self.x, self.y, self.z]
@@ -254,10 +310,39 @@ class vector:
 vec = vector
 
 
+def _texture_spec(value):
+    """texture= 값을 브릿지로 보낼 모양으로. GlowScript처럼 사전 {'file', 'bumpmap', 'place', 'flipx', 'flipy', 'turn'}도 받는다."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        if not isinstance(value.get('file'), str):
+            raise ValueError("You must specify a file name for a texture. (texture 사전에는 'file'을 꼭 넣습니다)")
+        place = value.get('place')
+        return {
+            'file': value['file'],
+            'bumpmap': value.get('bumpmap') if isinstance(value.get('bumpmap'), str) else None,
+            'place': [place] if isinstance(place, str) else (list(place) if place else None),
+            'flipx': bool(value.get('flipx', False)),
+            'flipy': bool(value.get('flipy', False)),
+            'turn': int(value.get('turn', 0) or 0),
+        }
+    return value
+
+
 def _serialize_command_value(value):
     """Three.js 브릿지로 보낼 수 있는 JSON 친화 값으로 변환."""
     if isinstance(value, vector):
         return value.to_list()
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        serialized = {}
+        for key, item in value.items():
+            converted = _serialize_command_value(item)
+            if converted is None and item is not None:
+                return None
+            serialized[str(key)] = converted
+        return serialized
     if isinstance(value, (int, float, bool, str)):
         return value
     if isinstance(value, (list, tuple)):
@@ -308,6 +393,27 @@ class _Pickable:
 
     def __hash__(self):
         return hash(self._id)
+
+
+class _JsUndefined:
+    """GlowScript(JavaScript)에서는 없는 속성을 읽으면 오류 없이 undefined가 된다.
+    'Web VPython 3.2' 표식으로 시작하는 코드에서만 같은 결과가 나오도록 None을 돌려주고 콘솔에 알린다.
+    표식이 없는 파이썬 코드는 지금처럼 AttributeError를 낸다."""
+
+    def __getattr__(self, name):
+        if name.startswith('_') or not _glowscript_defaults:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'", name=name, obj=self)
+        _compat_warning(f"{type(self).__name__.lstrip('_')}에는 '{name}' 속성이 없습니다. "
+                        "GlowScript처럼 값이 없는 것(None)으로 보고 계속 실행합니다.")
+        return None
+
+
+def _keep_extra_attributes(obj, kwargs, handled=()):
+    """GlowScript처럼 만들 때 준 다른 이름(예: sphere(v=vec(2,0,0)), box(mass=1))을 객체의 속성으로 둔다."""
+    for key, value in kwargs.items():
+        if key.startswith('_') or key in handled or hasattr(type(obj), key):
+            continue
+        object.__setattr__(obj, key, value)
 
 
 def _track_scene_object(obj):
@@ -455,6 +561,31 @@ class _ColorPalette:
     }
 
     @staticmethod
+    def to_html(c):
+        """GlowScript color.to_html(v) → 'rgb(r,g,b)' (0~255)"""
+        c = _coerce_vector(c, vector(0, 0, 0))
+        r, g, b = (int(math.floor(255 * v)) for v in (c.x, c.y, c.z))
+        return f'rgb({r},{g},{b})'
+
+    @staticmethod
+    def to_html_rgba(c, a=1):
+        """GlowScript color.to_html_rgba(v, a) → 'rgba(r,g,b,a)'"""
+        c = _coerce_vector(c, vector(0, 0, 0))
+        r, g, b = (int(math.floor(255 * v)) for v in (c.x, c.y, c.z))
+        return f'rgba({r},{g},{b},{a})'
+
+    @staticmethod
+    def blend(c1, c2):
+        """GlowScript color.blend(c1, c2) — 색상(hue)은 색상환에서 가까운 쪽으로 평균, 채도·명도는 평균 (lib/glow/color.js)"""
+        h1 = color.rgb_to_hsv(_coerce_vector(c1, vector(0, 0, 0)))
+        h2 = color.rgb_to_hsv(_coerce_vector(c2, vector(0, 0, 0)))
+        small, big = sorted((h1.x, h2.x))
+        if big - small > 0.5:
+            small, big = big, small + 1
+        hue = (small + big) / 2
+        return color.hsv_to_rgb(vector(hue % 1, (h1.y + h2.y) / 2, (h1.z + h2.z) / 2))
+
+    @staticmethod
     def hsv_to_rgb(c):
         """색상(h)·채도(s)·명도(v) 벡터 → RGB 벡터. 각 성분은 0~1 (GlowScript 호환)
         예: color.hsv_to_rgb(vector(0.33, 1, 1)) → 초록"""
@@ -583,16 +714,87 @@ class _VectorOwner:
         object.__setattr__(self, name, value)
 
 
+class _Trailable:
+    """궤적 속성 (GlowScript: 만든 뒤에도 make_trail·trail_color·trail_type·trail_radius·retain·interval·pps를
+    바꿀 수 있다). 만들 때 준 값을 기억해 두었다가 나중에 궤적을 켜거나 설정을 바꿀 때 같은 값으로 다시 붙인다."""
+
+    def _init_trail(self, kwargs):
+        self._make_trail = bool(kwargs.pop('make_trail', False))
+        self._trail_color = kwargs.pop('trail_color', None)
+        self._trail_options = {
+            'trail_type': str(kwargs.get('trail_type', 'curve')),
+            'trail_radius': float(kwargs.get('trail_radius', 0) or 0),
+            'retain': int(kwargs['retain']) if kwargs.get('retain') else 10000,
+            'interval': int(kwargs.get('interval', 1) or 1),
+            'pps': float(kwargs.get('pps', 0) or 0),
+        }
+        self._trail_started = self._make_trail
+
+    def _send_trail_attach(self):
+        """지금 설정으로 궤적을 붙이거나(처음) 색·길이를 갱신한다. 이미 그린 점은 지우지 않는다."""
+        color_value = self._trail_color if isinstance(self._trail_color, vector) else self._color
+        _add_command({
+            "action": "trail_attach",
+            "id": self._id,
+            "trail_color": color_value.to_list() if color_value is not None else None,
+            "pos": self._pos.to_list(),
+            **self._trail_options,
+        })
+        self._trail_started = True
+
+    @property
+    def make_trail(self):
+        return bool(self._make_trail)
+
+    @make_trail.setter
+    def make_trail(self, value):
+        value = bool(value)
+        if value and not self._trail_started:
+            self._send_trail_attach()
+        self._make_trail = value
+
+    @property
+    def trail_color(self):
+        return self._trail_color if self._trail_color is not None else self._color
+
+    @trail_color.setter
+    def trail_color(self, value):
+        self._trail_color = _coerce_vector(value, color.white)
+        if self._trail_started:
+            self._send_trail_attach()
+
+    def _trail_option_property(name, cast):
+        def getter(self):
+            return self._trail_options[name]
+
+        def setter(self, value):
+            self._trail_options[name] = cast(value)
+            if self._trail_started:
+                self._send_trail_attach()
+        return property(getter, setter)
+
+    trail_type = _trail_option_property('trail_type', str)
+    trail_radius = _trail_option_property('trail_radius', lambda v: float(v or 0))
+    retain = _trail_option_property('retain', lambda v: int(v) if v and v > 0 else 10000)
+    interval = _trail_option_property('interval', lambda v: int(v or 1))
+    pps = _trail_option_property('pps', lambda v: float(v or 0))
+    del _trail_option_property
+
+
+
 # === 3D 객체 베이스 클래스 ===
-class _GObject(_VectorOwner, _Pickable):
+class _GObject(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
     _vector_attrs = ('pos', 'axis', 'size', 'up', 'color', 'velocity', 'trail_color')
 
     def __init__(self, obj_type, **kwargs):
+        if 'display' in kwargs:   # 고전 VPython·GlowScript: display=는 canvas=와 같다
+            kwargs.setdefault('canvas', kwargs.pop('display'))
+        if 'texture' in kwargs:
+            kwargs['texture'] = _texture_spec(kwargs['texture'])
         self._id = _new_id(kwargs.get('canvas'))
         self._type = obj_type
         self._group = _group_ref(kwargs.pop('group', None))
-        self._make_trail = kwargs.pop('make_trail', False)
-        self._trail_color = kwargs.pop('trail_color', None)
+        self._init_trail(kwargs)
         pos_arg = kwargs.get('pos', None)
         if pos_arg is None:
             pos_arg = vector(0, 0, 0)
@@ -635,6 +837,8 @@ class _GObject(_VectorOwner, _Pickable):
             "trail_color": self._trail_color.to_list() if self._trail_color else None,
             **extra,
         })
+        _keep_extra_attributes(self, kwargs, handled=('pos', 'color', 'visible', 'opacity', 'velocity', 'texture', 'shininess',
+                                                     'emissive', 'trail_type', 'trail_radius', 'retain', 'interval', 'pps'))
 
     @property
     def canvas(self):
@@ -743,12 +947,45 @@ class _GObject(_VectorOwner, _Pickable):
 
     @texture.setter
     def texture(self, value):
-        self._texture = value
+        self._texture = _texture_spec(value)
         _add_command({
             "action": "update",
             "id": self._id,
-            "texture": value,
+            "texture": self._texture,
         })
+
+    # === GlowScript bounding_box()·light_in_world() ===
+    def _frame(self):
+        """물체 좌표축 (axis 방향 x, up 방향 y, 그 둘에 수직인 z) — 단위 벡터"""
+        axis = getattr(self, '_axis', None)
+        x = axis.hat if isinstance(axis, vector) and axis.mag > 0 else vector(1, 0, 0)
+        up = getattr(self, '_up', None)
+        up = up if isinstance(up, vector) and up.mag > 0 else vector(0, 1, 0)
+        y = up - x * up.dot(x)
+        if y.mag < 1e-9:
+            y = vector(0, 0, 1) - x * x.z if abs(x.y) >= 0.9 else vector(0, 1, 0) - x * x.y
+        y = y.hat
+        return x, y, x.cross(y)
+
+    def bounding_box(self):
+        """GlowScript obj.bounding_box(): 물체를 감싸는 상자의 꼭짓점 8개(세계 좌표)"""
+        size = getattr(self, 'size', None)
+        size = size if isinstance(size, vector) else vector(1, 1, 1)
+        x, y, z = self._frame()
+        # pos가 밑면에 있는 물체(cylinder·cone·pyramid·arrow·helix)는 axis 쪽으로 반만큼 옮긴 곳이 중심이다
+        center = self._pos + (x * (size.x / 2) if self._type in ('cylinder', 'cone', 'pyramid', 'arrow', 'helix') else vector(0, 0, 0))
+        corners = []
+        for sx in (-0.5, 0.5):
+            for sy in (-0.5, 0.5):
+                for sz in (-0.5, 0.5):
+                    corners.append(center + x * (sx * size.x) + y * (sy * size.y) + z * (sz * size.z))
+        return corners
+
+    def light_in_world(self, offset=None):
+        """GlowScript obj.light_in_world(offset): 물체와 함께 도는 offset(물체 좌표)을 세계 좌표로"""
+        offset = _coerce_vector(offset, vector(0, 0, 0))
+        x, y, z = self._frame()
+        return self._pos + x * offset.x + y * offset.y + z * offset.z
 
     # === 공통 메서드 ===
     def _clone_kwargs(self):
@@ -785,18 +1022,22 @@ class _GObject(_VectorOwner, _Pickable):
         """객체에 궤적을 부착 (이미 있으면 색상/길이만 갱신). stop()/start()/clear()가 있는 손잡이를 돌려준다.
         type='points'면 점 궤적, interval=n이면 n번 움직일 때마다 한 점, pps=k면 초당 k점까지만 남긴다."""
         self._make_trail = True
+        self._trail_started = True
         if color is not None:
             self._trail_color = color
-        _add_command({
-            "action": "trail_attach",
-            "id": self._id,
-            "trail_color": color.to_list() if isinstance(color, vector) else None,
-            "pos": self._pos.to_list(),
+        self._trail_options.update({
             "retain": int(retain) if retain and retain > 0 else 10000,
             "trail_type": str(type),
             "pps": float(pps or 0),
             "interval": int(interval or 1),
             "trail_radius": float(radius or 0),
+        })
+        _add_command({
+            "action": "trail_attach",
+            "id": self._id,
+            "trail_color": color.to_list() if isinstance(color, vector) else None,
+            "pos": self._pos.to_list(),
+            **self._trail_options,
         })
         return _TrailHandle(self, color=color, radius=radius, retain=retain, type=type, pps=pps)
 
@@ -835,27 +1076,115 @@ class _AxisLength:
         self.axis = direction * float(value)
 
 
-class _RadiusSize:
-    """반지름이 있는 축 객체(cylinder, cone)의 size — vector(length, 2*radius, 2*radius) (GlowScript 호환)"""
+class _AxialRound(_AxisLength):
+    """cylinder·cone: GlowScript처럼 size = (길이, 지름y, 지름z). 지름 두 개가 다르면 단면이 타원이 된다.
+    radius는 size.y의 절반이고, radius를 바꾸면 두 지름이 같아진다. axis의 길이가 곧 size.x다."""
+
+    def _init_axial(self, kwargs):
+        self._axis = vector(1, 0, 0)
+        self._radius = 1.0
+        self._radius_z = 1.0
+        self._up = _coerce_vector(kwargs.pop('up', None), vector(0, 1, 0))
+        # GlowScript init의 순서(radius → axis → size → length)로 적용한다: size는 radius와 axis 길이를, length는 size.x를 이긴다
+        for key in ('radius', 'axis', 'size', 'length'):
+            if key not in kwargs:
+                continue
+            value = kwargs.pop(key)
+            if key == 'axis':
+                self._axis = _coerce_vector(value, vector(1, 0, 0))
+            elif key == 'size':
+                size = _coerce_vector(value, vector(1, 2, 2))
+                self._axis = self._axis_direction() * size.x
+                self._radius, self._radius_z = size.y / 2, size.z / 2
+            elif key == 'length':
+                self._axis = self._axis_direction() * float(value)
+            else:
+                self._radius = self._radius_z = value
+        return {'radius': self._radius, 'axis': self._axis.to_list(), 'up': self._up.to_list(),
+                **({} if self._radius == self._radius_z else {'shape_size': self.size.to_list()})}
+
+    def _axis_direction(self):
+        return self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
+
+    def _send_shape(self):
+        _add_command({"action": "update", "id": self._id, "radius": self._radius, "axis": self._axis.to_list(),
+                      "shape_size": None if self._radius == self._radius_z else self.size.to_list()})
+
+    @property
+    def radius(self):
+        return self._radius
+
+    @radius.setter
+    def radius(self, value):
+        round_before = self._radius == self._radius_z
+        self._radius = self._radius_z = value
+        if round_before:
+            _add_command({"action": "update", "id": self._id, "radius": value})
+        else:
+            self._send_shape()
+
+    @property
+    def axis(self):
+        return self._axis
+
+    @axis.setter
+    def axis(self, value):
+        self._axis = _coerce_vector(value, vector(1, 0, 0))
+        _add_command({"action": "update", "id": self._id, "axis": self._axis.to_list()})
+
+    @property
+    def up(self):
+        return self._up
+
+    @up.setter
+    def up(self, value):
+        self._up = _coerce_vector(value, vector(0, 1, 0))
+        _add_command({"action": "update", "id": self._id, "up": self._up.to_list()})
 
     @property
     def size(self):
-        return vector(self._axis.mag, 2 * self._radius, 2 * self._radius)
+        # 성분 대입(c.size.x = 3)이 화면에 반영되도록 소유자를 기록한 벡터를 돌려준다
+        self._size = vector(self._axis.mag, 2 * self._radius, 2 * self._radius_z)
+        return self._size
 
     @size.setter
     def size(self, value):
         value = _coerce_vector(value, vector(1, 2, 2))
-        self.length = value.x
-        self.radius = value.y / 2
+        self._axis = self._axis_direction() * value.x
+        self._radius, self._radius_z = value.y / 2, value.z / 2
+        self._send_shape()
+
+    def _clone_kwargs(self):
+        return {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'size': self.size, 'up': self._up.clone()}
 
 
 # === 구체적 3D 객체 ===
 class sphere(_GObject):
+    """구. GlowScript처럼 size(가로·세로·깊이 지름)를 갖고, 세 값이 다르면 타원 모양이 된다.
+    radius는 size.y의 절반이며, radius를 바꾸면 size가 (2r, 2r, 2r)이 된다."""
+
     def __init__(self, **kwargs):
-        self._radius = kwargs.pop('radius', 1.0)
+        # GlowScript는 radius를 먼저, size를 나중에 적용한다(lib/glow/primitives.js init) — 둘 다 주면 size가 이긴다
+        self._size = vector(2, 2, 2)
+        for key in ('radius', 'size'):
+            if key not in kwargs:
+                continue
+            value = kwargs.pop(key)
+            if key == 'radius':
+                self._size = vector(2 * value, 2 * value, 2 * value)
+            else:
+                self._size = _coerce_vector(value, vector(2, 2, 2))
         self._axis = _coerce_vector(kwargs.get('axis'), vector(1, 0, 0))
         self._up = _coerce_vector(kwargs.get('up'), vector(0, 1, 0))
-        super().__init__('sphere', radius=self._radius, **kwargs)
+        extra = {} if self._is_round() else {'shape_size': self._size.to_list()}
+        super().__init__('sphere', radius=self._size.y / 2, **extra, **kwargs)
+
+    def _is_round(self):
+        return self._size.x == self._size.y == self._size.z
+
+    def _send_size(self):
+        _add_command({"action": "update", "id": self._id, "radius": self._size.y / 2,
+                      "shape_size": None if self._is_round() else self._size.to_list()})
 
     @property
     def axis(self):
@@ -877,26 +1206,25 @@ class sphere(_GObject):
 
     @property
     def radius(self):
-        return self._radius
+        return self._size.y / 2
 
     @radius.setter
     def radius(self, value):
-        self._radius = value
-        _add_command({"action": "update", "id": self._id, "radius": value})
+        self._size = vector(2 * value, 2 * value, 2 * value)
+        self._send_size()
 
     @property
     def size(self):
-        """지름 벡터 vector(2r, 2r, 2r) (GlowScript 호환). 대입하면 x 성분의 절반이 반지름이 된다."""
-        d = 2 * self._radius
-        return vector(d, d, d)
+        """지름 벡터 (GlowScript와 같음). 성분이 다르면 타원 모양의 구가 된다."""
+        return self._size
 
     @size.setter
     def size(self, value):
-        value = _coerce_vector(value, vector(2, 2, 2))
-        self.radius = value.x / 2
+        self._size = _coerce_vector(value, vector(2, 2, 2))
+        self._send_size()
 
     def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'radius': self._radius, 'axis': self.axis.clone(), 'up': self.up.clone()}
+        return {**super()._clone_kwargs(), 'size': self._size.clone(), 'axis': self.axis.clone(), 'up': self.up.clone()}
 
 
 simple_sphere = sphere   # GlowScript의 삼각형 수가 적은 구 — 같은 구로 그린다
@@ -1033,47 +1361,58 @@ class box(_GObject):
         }
 
 
-class cylinder(_AxisLength, _RadiusSize, _GObject):
+class cylinder(_AxialRound, _GObject):
     def __init__(self, **kwargs):
-        self._radius = kwargs.pop('radius', 1.0)
-        self._axis = kwargs.pop('axis', vector(1, 0, 0))
-        length_arg = kwargs.pop('length', None)
-        if length_arg is not None:
-            direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
-            self._axis = direction * float(length_arg)
-        super().__init__('cylinder', radius=self._radius, axis=self._axis.to_list(), **kwargs)
-
-    @property
-    def radius(self):
-        return self._radius
-
-    @radius.setter
-    def radius(self, value):
-        self._radius = value
-        _add_command({"action": "update", "id": self._id, "radius": value})
-
-    @property
-    def axis(self):
-        return self._axis
-
-    @axis.setter
-    def axis(self, value):
-        self._axis = value
-        _add_command({"action": "update", "id": self._id, "axis": value.to_list()})
-
-    def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'radius': self._radius, 'axis': self._axis.clone()}
+        shape = self._init_axial(kwargs)
+        super().__init__('cylinder', **shape, **kwargs)
 
 
 class arrow(_AxisLength, _GObject):
+    """화살표. GlowScript처럼 shaftwidth·headwidth·headlength를 주지 않으면(0) 길이에 맞춰 자동으로 정한다:
+    화살대 굵기 = 길이의 0.1배, 머리 너비 = 화살대의 2배, 머리 길이 = 화살대의 3배(길이의 절반을 넘지 않음).
+    round=True면 둥근 화살대와 원뿔 머리, 아니면 네모 화살대와 사각뿔 머리다."""
+
     def __init__(self, **kwargs):
-        self._axis = kwargs.pop('axis', vector(1, 0, 0))
-        length_arg = kwargs.pop('length', None)
-        if length_arg is not None:
+        self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1, 0, 0))
+        self._up = _coerce_vector(kwargs.pop('up', None), vector(0, 1, 0))
+        for key in ('size', 'length'):   # GlowScript init 순서: axis → size → length
+            if key not in kwargs:
+                continue
+            value = kwargs.pop(key)
+            length = value.x if isinstance(value, vector) else float(value)
             direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
-            self._axis = direction * float(length_arg)
-        self._shaftwidth = kwargs.pop('shaftwidth', 0.1)
-        super().__init__('arrow', axis=self._axis.to_list(), shaftwidth=self._shaftwidth, **kwargs)
+            self._axis = direction * length
+        # GlowScript 코드이거나 GlowScript 옵션(headwidth·headlength·round)을 쓰면 GlowScript 모양,
+        # 그 밖에는 VPyLab 기본 모양(둥근 화살대, 굵기 기본 0.1)
+        self._style = 'glowscript' if _glowscript_defaults or any(k in kwargs for k in ('headwidth', 'headlength', 'round')) else 'vpylab'
+        self._shaftwidth = kwargs.pop('shaftwidth', 0 if self._style == 'glowscript' else 0.1) or 0
+        self._headwidth = kwargs.pop('headwidth', 0) or 0
+        self._headlength = kwargs.pop('headlength', 0) or 0
+        self._round = bool(kwargs.pop('round', self._style == 'vpylab'))
+        super().__init__('arrow', axis=self._axis.to_list(), up=self._up.to_list(), shaftwidth=self._shaftwidth,
+                         headwidth=self._headwidth, headlength=self._headlength, round=self._round, style=self._style,
+                         **kwargs)
+
+    def _effective_widths(self):
+        """GlowScript arrow_update와 같은 계산: (화살대 굵기, 머리 너비, 머리 길이). VPyLab 모양은 (굵기, 굵기×3, 길이×0.2)"""
+        length = self._axis.mag
+        if self._style == 'vpylab':
+            sw = self._shaftwidth or 0.1
+            return sw, sw * 3, length * 0.2
+        sw = self._shaftwidth or length * 0.1
+        hw = self._headwidth or sw * 2
+        hl = self._headlength or sw * 3
+        if length > 0 and sw < length * 0.02:
+            scale = length * 0.02 / sw
+            sw = sw if self._shaftwidth else sw * scale
+            hw = hw if self._headwidth else hw * scale
+            hl = hl if self._headlength else hl * scale
+        if length > 0 and hl > length * 0.5:
+            scale = length * 0.5 / hl
+            sw = sw if self._shaftwidth else sw * scale
+            hw = hw if self._headwidth else hw * scale
+            hl = hl if self._headlength else hl * scale
+        return sw, hw, hl
 
     @property
     def axis(self):
@@ -1081,59 +1420,90 @@ class arrow(_AxisLength, _GObject):
 
     @axis.setter
     def axis(self, value):
-        self._axis = value
-        _add_command({"action": "update", "id": self._id, "axis": value.to_list()})
+        self._axis = _coerce_vector(value, vector(1, 0, 0))
+        _add_command({"action": "update", "id": self._id, "axis": self._axis.to_list()})
 
     @property
-    def shaftwidth(self):
-        return self._shaftwidth
+    def up(self):
+        return self._up
 
-    @shaftwidth.setter
-    def shaftwidth(self, value):
-        self._shaftwidth = value
-        _add_command({"action": "update", "id": self._id, "shaftwidth": value})
+    @up.setter
+    def up(self, value):
+        self._up = _coerce_vector(value, vector(0, 1, 0))
+        _add_command({"action": "update", "id": self._id, "up": self._up.to_list()})
+
+    @property
+    def size(self):
+        """GlowScript와 같음: (길이, 머리 너비, 머리 너비). size.x를 바꾸면 길이가 바뀐다."""
+        _, hw, _ = self._effective_widths()
+        self._size = vector(self._axis.mag, hw, hw)
+        return self._size
+
+    @size.setter
+    def size(self, value):
+        self.length = _coerce_vector(value, vector(1, 0.2, 0.2)).x
+
+    @property
+    def round(self):
+        return self._round
+
+    @round.setter
+    def round(self, value):
+        raise AttributeError('arrow의 round는 만들 때만 정할 수 있습니다 (GlowScript와 같음).')
+
+    def _width_property(name):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            setattr(self, '_' + name, value or 0)
+            update = {"action": "update", "id": self._id, name: value or 0}
+            if name != 'shaftwidth' and self._style != 'glowscript':
+                self._style = 'glowscript'   # 머리 치수를 정하면 GlowScript 모양으로 그린다
+                update['style'] = 'glowscript'
+            _add_command(update)
+        return property(getter, setter)
+
+    shaftwidth = _width_property('shaftwidth')
+    headwidth = _width_property('headwidth')
+    headlength = _width_property('headlength')
+    del _width_property
 
     def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'shaftwidth': self._shaftwidth}
+        args = {**super()._clone_kwargs(), 'axis': self._axis.clone(), 'up': self._up.clone(), 'shaftwidth': self._shaftwidth}
+        if self._style == 'glowscript':
+            args.update(headwidth=self._headwidth, headlength=self._headlength, round=self._round)
+        return args
 
 
-class cone(_AxisLength, _RadiusSize, _GObject):
+class cone(_AxialRound, _GObject):
     def __init__(self, **kwargs):
-        self._radius = kwargs.pop('radius', 1.0)
-        self._axis = kwargs.pop('axis', vector(1, 0, 0))
-        length_arg = kwargs.pop('length', None)
-        if length_arg is not None:
-            direction = self._axis.hat if self._axis.mag > 0 else vector(1, 0, 0)
-            self._axis = direction * float(length_arg)
-        super().__init__('cone', radius=self._radius, axis=self._axis.to_list(), **kwargs)
-
-    @property
-    def radius(self):
-        return self._radius
-
-    @radius.setter
-    def radius(self, value):
-        self._radius = value
-        _add_command({"action": "update", "id": self._id, "radius": value})
-
-    @property
-    def axis(self):
-        return self._axis
-
-    @axis.setter
-    def axis(self, value):
-        self._axis = value
-        _add_command({"action": "update", "id": self._id, "axis": value.to_list()})
-
-    def _clone_kwargs(self):
-        return {**super()._clone_kwargs(), 'radius': self._radius, 'axis': self._axis.clone()}
+        shape = self._init_axial(kwargs)
+        super().__init__('cone', **shape, **kwargs)
 
 
 class ring(_GObject):
+    """고리. GlowScript처럼 size = (2*thickness, 2*(radius+thickness), 2*(radius+thickness)).
+    radius만 주면 thickness는 0.1(GlowScript 코드는 radius의 0.1배), 아무것도 주지 않으면 radius 1 · thickness 0.1이다."""
+
     def __init__(self, **kwargs):
-        self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1,0,0))
-        self._radius = kwargs.pop('radius', 1.0)
-        self._thickness = kwargs.pop('thickness', 0.1)
+        self._axis = _coerce_vector(kwargs.pop('axis', None), vector(1, 0, 0))
+        size = _coerce_vector(kwargs.pop('size', None), vector(0.2, 2.2, 2.2))
+        radius_arg = kwargs.pop('radius', None)
+        thickness_arg = kwargs.pop('thickness', None)
+        # GlowScript ring()의 규칙 (lib/glow/primitives.js): radius·thickness가 size보다 우선한다
+        if radius_arg is None and thickness_arg is None:
+            self._thickness = size.x / 2
+            self._radius = size.y / 2 - self._thickness
+        elif radius_arg is not None and thickness_arg is not None:
+            self._radius, self._thickness = radius_arg, thickness_arg
+        elif thickness_arg is not None:
+            self._thickness = thickness_arg
+            self._radius = size.y / 2 - thickness_arg
+        else:
+            self._radius = radius_arg
+            # GlowScript 코드는 반지름의 0.1배, VPyLab 기본은 0.1
+            self._thickness = 0.1 * radius_arg if _glowscript_defaults else 0.1
         super().__init__('ring', radius=self._radius, thickness=self._thickness, axis=self._axis, **kwargs)
 
     @property
@@ -1162,6 +1532,19 @@ class ring(_GObject):
     def thickness(self, value):
         self._thickness = value
         _add_command({"action": "update", "id": self._id, "thickness": value})
+
+    @property
+    def size(self):
+        outer = 2 * (self._radius + self._thickness)
+        self._size = vector(2 * self._thickness, outer, outer)
+        return self._size
+
+    @size.setter
+    def size(self, value):
+        value = _coerce_vector(value, vector(0.2, 2.2, 2.2))
+        self._thickness = value.x / 2
+        self._radius = value.y / 2 - self._thickness
+        _add_command({"action": "update", "id": self._id, "radius": self._radius, "thickness": self._thickness})
 
     def _clone_kwargs(self):
         return {**super()._clone_kwargs(), 'radius': self._radius, 'thickness': self._thickness, 'axis': self._axis.clone()}
@@ -1289,33 +1672,73 @@ class helix(_GObject):
 
 
 # === 새 프리미티브: label (3D 텍스트 라벨) ===
-class label(_Pickable):
-    """3D 위치에 텍스트 라벨을 표시 — 항상 카메라를 향함(Sprite)"""
+class label(_Pickable, _JsUndefined):
+    """화면에 늘 똑바로 보이는 글자.
+    - VPyLab 기본: 글자만 그린다(height 16px, color 흰색, background·border 선택).
+    - GlowScript 코드('Web VPython' 표식)이거나 GlowScript 옵션(box·xoffset·yoffset·line·linecolor·linewidth·font·align·
+      space·pixel_pos)을 쓰면 GlowScript label과 같다: pos에서 xoffset·yoffset(픽셀, 위쪽이 +)만큼 떨어진 상자를 선으로 잇고,
+      기본 height 15px, box=True, border 5px, 배경은 캔버스 배경색에 opacity 0.66, 글자색은 배경이 밝으면 검정·어두우면 흰색."""
+
+    # 이름: (GlowScript 기본값, 화면에 보낼 때 바꾸는 함수)
+    _OPTIONS = {
+        'height': (15, float), 'box': (True, bool), 'border': (5, float), 'line': (True, bool),
+        'linewidth': (1, float), 'font': ('sans', str), 'align': (None, lambda v: None if v is None else str(v)),
+        'xoffset': (0, float), 'yoffset': (0, float), 'space': (0, float), 'opacity': (0.66, float),
+        'pixel_pos': (False, bool),
+    }
+    _VECTOR_OPTIONS = ('color', 'background', 'linecolor')
+    _GLOW_ONLY = ('box', 'line', 'linecolor', 'linewidth', 'font', 'align', 'xoffset', 'yoffset', 'space', 'pixel_pos')
+    _VPYLAB_DEFAULTS = {'height': 16, 'border': 0, 'opacity': 1.0, 'box': False}
+
     def __init__(self, **kwargs):
-        self._id = _new_id(kwargs.get('canvas'))
+        if 'display' in kwargs:
+            kwargs.setdefault('canvas', kwargs.pop('display'))
+        object.__setattr__(self, '_id', _new_id(kwargs.get('canvas')))
         _track_scene_object(self)
         self._pos = kwargs.get('pos', vector(0, 0, 0))
         self._text = kwargs.get('text', '')
-        self._color = kwargs.get('color', color.white)
-        self._height = kwargs.get('height', 16)  # 폰트 높이(픽셀)
         self._visible = kwargs.get('visible', True)
-        self._opacity = kwargs.get('opacity', 1.0)
-        self._background = kwargs.get('background', None)
-        self._border = kwargs.get('border', 0)
+        self._explicit = {k for k in kwargs if k in self._OPTIONS or k in self._VECTOR_OPTIONS}
+        self._glow = bool(_glowscript_defaults) or any(k in kwargs for k in self._GLOW_ONLY)
+        for name, (default, _) in self._OPTIONS.items():
+            if not self._glow:
+                default = self._VPYLAB_DEFAULTS.get(name, default)
+            setattr(self, '_' + name, kwargs.get(name, default))
+        for name in self._VECTOR_OPTIONS:
+            setattr(self, '_' + name, _coerce_vector(kwargs.get(name), None))
+        if not self._glow and self._color is None:
+            self._color = color.white.clone()   # VPyLab 기본 글자색
+        if self._pixel_pos:
+            _notice_once('label_pixel_pos', 'label(pixel_pos=True)는 pos를 캔버스 왼쪽 아래에서 잰 픽셀 위치로 씁니다.')
+        _add_command({"action": "create", "id": self._id, "type": "label", "pos": self._pos.to_list(),
+                      "text": str(self._text), "visible": self._visible, **self._shape_command()})
+        _keep_extra_attributes(self, kwargs, handled=('pos', 'text', 'visible', 'canvas', *self._OPTIONS, *self._VECTOR_OPTIONS))
 
-        _add_command({
-            "action": "create",
-            "id": self._id,
-            "type": "label",
-            "pos": self._pos.to_list(),
-            "color": self._color.to_list(),
-            "text": str(self._text),
-            "height": float(self._height),
-            "visible": self._visible,
-            "opacity": float(self._opacity),
-            "background": self._background.to_list() if isinstance(self._background, vector) else None,
-            "border": float(self._border),
-        })
+    def _shape_command(self):
+        """GlowScript 모양이면 모든 옵션을, VPyLab 기본 모양이면 글자·색·높이·배경·테두리·불투명도만 보낸다."""
+        if not self._glow:
+            return {"color": self._color.to_list() if isinstance(self._color, vector) else [1.0, 1.0, 1.0],
+                    "height": float(self._height), "opacity": float(self._opacity),
+                    "background": self._background.to_list() if isinstance(self._background, vector) else None,
+                    "border": float(self._border)}
+        values = {"glow": True}
+        for name, (_, cast) in self._OPTIONS.items():
+            value = getattr(self, '_' + name)
+            values[name] = None if value is None else cast(value)
+        for name in self._VECTOR_OPTIONS:
+            value = getattr(self, '_' + name)
+            values[name] = value.to_list() if isinstance(value, vector) else None
+        return values
+
+    def _become_glow(self):
+        """VPyLab 라벨에 GlowScript 옵션을 주면 GlowScript 모양으로 바꾼다(학생이 정하지 않은 값은 GlowScript 기본값)."""
+        self._glow = True
+        for name, (default, _) in self._OPTIONS.items():
+            if name not in self._explicit:
+                setattr(self, '_' + name, default)
+        if 'color' not in self._explicit:
+            self._color = None
+        _add_command({"action": "update", "id": self._id, **self._shape_command()})
 
     @property
     def pos(self):
@@ -1336,15 +1759,6 @@ class label(_Pickable):
         _add_command({"action": "update", "id": self._id, "text": self._text})
 
     @property
-    def color(self):
-        return self._color
-
-    @color.setter
-    def color(self, value):
-        self._color = value
-        _add_command({"action": "update", "id": self._id, "color": value.to_list()})
-
-    @property
     def visible(self):
         return self._visible
 
@@ -1353,26 +1767,59 @@ class label(_Pickable):
         self._visible = value
         _add_command({"action": "update", "id": self._id, "visible": value})
 
-    @property
-    def opacity(self):
-        return self._opacity
+    def _option_property(name, cast):
+        def getter(self):
+            return getattr(self, '_' + name)
 
-    @opacity.setter
-    def opacity(self, value):
-        self._opacity = float(value)
-        _add_command({"action": "update", "id": self._id, "opacity": self._opacity})
+        def setter(self, value):
+            setattr(self, '_' + name, value)
+            self._explicit.add(name)
+            if name in self._GLOW_ONLY and not self._glow:
+                self._become_glow()
+                return
+            _add_command({"action": "update", "id": self._id, name: None if value is None else cast(value)})
+        return property(getter, setter)
+
+    def _vector_property(name):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            value = _coerce_vector(value, None)
+            setattr(self, '_' + name, value)
+            self._explicit.add(name)
+            if name in self._GLOW_ONLY and not self._glow:
+                self._become_glow()
+                return
+            _add_command({"action": "update", "id": self._id, name: value.to_list() if isinstance(value, vector) else None})
+        return property(getter, setter)
+
+    height = _option_property('height', float)
+    box = _option_property('box', bool)
+    border = _option_property('border', float)
+    line = _option_property('line', bool)
+    linewidth = _option_property('linewidth', float)
+    font = _option_property('font', str)
+    align = _option_property('align', str)
+    xoffset = _option_property('xoffset', float)
+    yoffset = _option_property('yoffset', float)
+    space = _option_property('space', float)
+    opacity = _option_property('opacity', float)
+    pixel_pos = _option_property('pixel_pos', bool)
+    color = _vector_property('color')
+    background = _vector_property('background')
+    linecolor = _vector_property('linecolor')
+    del _option_property, _vector_property
 
     def clone(self, **kwargs):
-        args = {
-            'pos': self._pos.clone(),
-            'text': self._text,
-            'color': self._color.clone() if isinstance(self._color, vector) else self._color,
-            'height': self._height,
-            'visible': self._visible,
-            'opacity': self._opacity,
-            'background': self._background.clone() if isinstance(self._background, vector) else self._background,
-            'border': self._border,
-        }
+        args = {'pos': self._pos.clone(), 'text': self._text, 'visible': self._visible}
+        for name in self._OPTIONS:
+            if self._glow or name not in self._GLOW_ONLY:
+                args[name] = getattr(self, '_' + name)
+        for name in self._VECTOR_OPTIONS:
+            value = getattr(self, '_' + name)
+            if self._glow or name not in self._GLOW_ONLY:
+                args[name] = value.clone() if isinstance(value, vector) else value
         args.update(kwargs)
         return label(**args)
 
@@ -1698,6 +2145,8 @@ class _PointList(_VectorOwner, _Pickable):
                 raise ValueError("점 dict에는 'pos'가 있어야 합니다. 예: {'pos': vector(0,0,0), 'color': color.red}")
             pos = _as_point(item['pos'])
             col = _coerce_vector(item.get('color'), self._color)
+            if col.x == col.y == col.z == -1:
+                col = self._color.clone()   # GlowScript: (-1,-1,-1)은 곡선 전체 색을 쓴다는 뜻
             rad = float(item.get('radius', self._radius))
         else:
             pos = _as_point(item)
@@ -2093,7 +2542,7 @@ def _object_extent(obj):
     return pos.clone(), pos.clone()
 
 
-class compound(_VectorOwner, _Pickable):
+class compound(_Trailable, _VectorOwner, _Pickable, _JsUndefined):
     """여러 객체를 하나로 묶기. 묶은 뒤에는 하나의 객체처럼 pos·color·rotate()·clone()을 쓴다.
     origin은 묶음의 기준점(기본값은 경계 상자 중심)이고, pos를 지정하면 기준점이 그 자리로 옮겨진다.
     (하위 객체를 나중에 따로 바꾸려면 group()을 사용한다.)"""
@@ -2104,7 +2553,13 @@ class compound(_VectorOwner, _Pickable):
             raise AttributeError('이 compound는 다른 compound의 고정 부품입니다. 전체 객체를 바꾸거나 group을 사용하세요.')
         super().__setattr__(name, value)
 
-    def __init__(self, objects, **kwargs):
+    def __init__(self, objects, *extra, **kwargs):
+        if 'display' in kwargs:
+            kwargs.setdefault('canvas', kwargs.pop('display'))
+        if extra:
+            # GlowScript(JavaScript)는 두 번째 리스트부터 버린다 — 그 물체들은 묶이지 않고 따로 남는다
+            _compat_warning("compound()에는 묶을 물체를 리스트 하나에 모두 넣습니다. 예: compound([a, b, c]). "
+                            "GlowScript처럼 첫 번째 리스트만 묶고 나머지 물체는 따로 둡니다.")
         self._consumed_by_compound = False
         self._appearance_explicit = {k for k in ('emissive','shininess') if k in kwargs}
         self._id = _new_id(kwargs.get('canvas'))
@@ -2135,9 +2590,8 @@ class compound(_VectorOwner, _Pickable):
         self._opacity = self._check_unit(kwargs.get('opacity', 1.0), 'opacity')
         self._shininess = self._check_unit(kwargs.get('shininess', 0.6), 'shininess')
         self._emissive = kwargs.get('emissive', False)
-        self._texture = kwargs.get('texture', None)
-        self._make_trail = kwargs.pop('make_trail', False)
-        self._trail_color = kwargs.pop('trail_color', None)
+        self._texture = _texture_spec(kwargs.get('texture', None))
+        self._init_trail(kwargs)
 
         # 하위 객체 ID 수집 — 묶인 객체는 scene.objects에서 빠진다 (GlowScript와 같음)
         sub_ids = []
@@ -2161,6 +2615,7 @@ class compound(_VectorOwner, _Pickable):
             "texture": self._texture,
             "make_trail": self._make_trail,
             "trail_color": self._trail_color.to_list() if self._trail_color else None,
+            **self._trail_options,
         }
         for key in self._appearance_explicit:
             cmd[key] = getattr(self, '_' + key)
@@ -2324,8 +2779,8 @@ class compound(_VectorOwner, _Pickable):
 
     @texture.setter
     def texture(self, value):
-        self._texture = value
-        _add_command({"action": "update", "id": self._id, "texture": value})
+        self._texture = _texture_spec(value)
+        _add_command({"action": "update", "id": self._id, "texture": self._texture})
 
     def rotate(self, angle, axis=None, origin=None):
         """origin(기본: 자기 위치)을 지나는 axis(기본: 자기 axis) 축으로 angle(라디안)만큼 전체를 회전"""
@@ -2374,7 +2829,7 @@ class compound(_VectorOwner, _Pickable):
         예: wheel2 = wheel.clone(pos=vector(4, 0, 0))"""
         parts = []
         for obj in self._objects:
-            if not hasattr(obj, 'clone'):
+            if not hasattr(obj.__class__, 'clone'):   # 클래스에서 찾는다 (GlowScript 코드의 None 규칙에 속지 않게)
                 raise TypeError(f"compound.clone(): {type(obj).__name__} 객체는 복제할 수 없습니다")
             parts.append(obj.clone())
         args = {
@@ -2506,7 +2961,7 @@ class group(_VectorOwner):
         """하위 객체의 색을 모두 이 색으로"""
         self._color = _coerce_vector(value, vector(1, 1, 1))
         for obj in self._objects:
-            if hasattr(obj, 'color'):
+            if hasattr(obj.__class__, 'color'):
                 obj.color = self._color.clone()
 
     @property
@@ -2524,7 +2979,7 @@ class group(_VectorOwner):
         """origin(화면 좌표)을 지나는 axis 축으로 하위 객체를 하나씩 돌린다. 상대 좌표이므로 origin에서 g.pos를 뺀다."""
         rel_origin = _coerce_vector(origin, self._pos) - self._pos
         for obj in self._objects:
-            if hasattr(obj, 'rotate'):
+            if hasattr(obj.__class__, 'rotate'):
                 obj.rotate(angle, axis=axis, origin=rel_origin)
 
     def rotate(self, angle, axis=None, origin=None):
@@ -2723,8 +3178,8 @@ class _MeshFace(_Pickable):
 
     @texture.setter
     def texture(self, value):
-        self._texture = value
-        _add_command({'action': 'update', 'id': self._id, 'texture': value})
+        self._texture = _texture_spec(value)
+        _add_command({'action': 'update', 'id': self._id, 'texture': self._texture})
 
     @property
     def vs(self):
@@ -2844,8 +3299,28 @@ class extrusion(_GObject):
         self._end_face_color = _coerce_vector(kwargs.pop('end_face_color', None), None)
         self._show_start_face = bool(kwargs.pop('show_start_face', True))
         self._show_end_face = bool(kwargs.pop('show_end_face', True))
-        for ignored in ('twist', 'smooth', 'xscale', 'yscale', 'shininess'):
-            kwargs.pop(ignored, None)
+        # GlowScript extrusion의 xscale·yscale(단면 가로·세로 배율)와 twist(단면 회전, 점마다 누적) — lib/glow/extrude.js
+        xscale = kwargs.pop('xscale', None)
+        yscale = kwargs.pop('yscale', None)
+        if (xscale is not None or yscale is not None) and scale != 1.0:
+            raise ValueError('One cannot specify both "scale" and "xscale" or "yscale". (scale과 xscale·yscale은 함께 쓰지 않습니다)')
+        per_point = lambda v: [float(x) for x in v] if isinstance(v, (list, tuple)) else ([float(v)] * pathlength if v is not None else None)
+        self._xscale = per_point(xscale)
+        self._yscale = per_point(yscale)
+        twist = kwargs.pop('twist', 0)
+        total, self._twist = 0.0, []
+        if isinstance(twist, (list, tuple)):
+            for value in twist:
+                total += float(value)
+                self._twist.append(total)
+        else:
+            self._twist = [float(twist) * i for i in range(pathlength)]
+        if not any(self._twist):
+            self._twist = None
+        for unsupported in ('smooth', 'smooth_joints', 'sharp_joints', 'start_normal', 'end_normal'):
+            if kwargs.pop(unsupported, None) is not None:
+                _notice_once(f'extrusion_{unsupported}',
+                             f'extrusion의 {unsupported}는 아직 모양에 반영하지 않습니다. 경로 모서리는 이어 붙여 그립니다.')
 
         # 경로 점마다 다른 색 (Conch 예제처럼 color=[v1, v2, ...])
         color_arg = kwargs.get('color', None)
@@ -2867,6 +3342,9 @@ class extrusion(_GObject):
             axis=self._axis,
             up=self._up,
             scale=self._scale,
+            xscale=self._xscale,
+            yscale=self._yscale,
+            twist=self._twist,
             colors=self._colors,
             start_face_color=self._start_face_color,
             end_face_color=self._end_face_color,
@@ -2946,6 +3424,19 @@ class graph:
         self._xmax = kwargs.get('xmax', None)
         self._ymin = kwargs.get('ymin', None)
         self._ymax = kwargs.get('ymax', None)
+        if (self._xmin is None) != (self._xmax is None):
+            raise ValueError("You must specify both xmin and xmax. (xmin과 xmax는 함께 정합니다)")
+        if (self._ymin is None) != (self._ymax is None):
+            raise ValueError("You must specify both ymin and ymax. (ymin과 ymax는 함께 정합니다)")
+        # GlowScript graph 옵션 (lib/glow/graph.js)
+        self._scroll = bool(kwargs.get('scroll', False))
+        if self._scroll and not (self._xmin is not None and self._xmin < self._xmax):
+            raise ValueError("graph(scroll=True)에는 xmin < xmax를 함께 정합니다 (GlowScript와 같음)")
+        self._logx = bool(kwargs.get('logx', False))
+        self._logy = bool(kwargs.get('logy', False))
+        self._align = kwargs.get('align', 'none')
+        self._foreground = _coerce_vector(kwargs.get('foreground'), None)
+        self._background = _coerce_vector(kwargs.get('background'), None)
         self._series = []
         _active_graphs[self._id] = self
 
@@ -2960,7 +3451,53 @@ class graph:
             "fast": self._fast,
             "xmin": self._xmin, "xmax": self._xmax,
             "ymin": self._ymin, "ymax": self._ymax,
+            "scroll": self._scroll, "logx": self._logx, "logy": self._logy, "align": self._align,
+            "foreground": self._foreground.to_list() if self._foreground else None,
+            "background": self._background.to_list() if self._background else None,
         })
+
+    def _graph_property(name, cast=lambda v: v):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            value = cast(value)
+            setattr(self, '_' + name, value)
+            _add_command({"action": "graph_update", "id": self._id,
+                          name: value.to_list() if isinstance(value, vector) else value})
+        return property(getter, setter)
+
+    # GlowScript: 만든 뒤에도 제목·범위·로그 축·색을 바꿀 수 있다
+    title = _graph_property('title', str)
+    xtitle = _graph_property('xtitle', str)
+    ytitle = _graph_property('ytitle', str)
+    xmin = _graph_property('xmin')
+    xmax = _graph_property('xmax')
+    ymin = _graph_property('ymin')
+    ymax = _graph_property('ymax')
+    logx = _graph_property('logx', bool)
+    logy = _graph_property('logy', bool)
+    scroll = _graph_property('scroll', bool)
+    foreground = _graph_property('foreground', lambda v: _coerce_vector(v, None))
+    background = _graph_property('background', lambda v: _coerce_vector(v, None))
+    del _graph_property
+
+    @property
+    def width(self):
+        return self._width
+
+    @property
+    def height(self):
+        return self._height
+
+    @property
+    def align(self):
+        return self._align
+
+    def select(self):
+        """이 그래프를 새 시리즈가 들어갈 그래프로 고른다 (GlowScript graph.select())"""
+        _active_graphs.pop(self._id, None)
+        _active_graphs[self._id] = self
 
     @staticmethod
     def get_selected():
@@ -2995,6 +3532,19 @@ class _GSeriesBase:
         self._size = float(kwargs.get('size', 2 * kwargs.get('radius', 2)))   # gdots: size는 지름, radius는 반지름
         self._label = kwargs.get('label', '')
         self._visible = kwargs.get('visible', True)
+        # GlowScript 시리즈 옵션 (lib/glow/graph.js)
+        self._options = {
+            'legend': bool(kwargs.get('legend', bool(self._label))),
+            'markers': bool(kwargs.get('markers', False)),
+            'marker_color': _coerce_vector(kwargs.get('marker_color'), None),
+            'dot': bool(kwargs.get('dot', False)),
+            'dot_color': _coerce_vector(kwargs.get('dot_color'), None),
+            'dot_radius': kwargs.get('dot_radius'),
+            'interval': int(kwargs.get('interval', -1)),
+            'delta': float(kwargs.get('delta', 1)),
+        }
+        if (self._options['markers'] or self._options['dot']) and self._kind != 'curve':
+            raise ValueError("markers·dot은 gcurve에서만 쓸 수 있습니다 (GlowScript와 같음)")
         self._data = []
         g._add_series(self)
 
@@ -3008,6 +3558,7 @@ class _GSeriesBase:
             "size": self._size,
             "label": self._label,
             "visible": self._visible,
+            **{k: (v.to_list() if isinstance(v, vector) else v) for k, v in self._options.items()},
         })
 
         if kwargs.get('data') is not None:
@@ -3105,6 +3656,41 @@ class _GSeriesBase:
         self._visible = bool(value)
         _add_command({"action": "graph_series_update", "id": self._id, "visible": self._visible})
 
+    def _series_option(name, cast=lambda v: v):
+        def getter(self):
+            return self._options[name]
+
+        def setter(self, value):
+            value = cast(value)
+            self._options[name] = value
+            _add_command({"action": "graph_series_update", "id": self._id,
+                          name: value.to_list() if isinstance(value, vector) else value})
+        return property(getter, setter)
+
+    legend = _series_option('legend', bool)
+    markers = _series_option('markers', bool)
+    marker_color = _series_option('marker_color', lambda v: _coerce_vector(v, None))
+    dot = _series_option('dot', bool)
+    dot_color = _series_option('dot_color', lambda v: _coerce_vector(v, None))
+    dot_radius = _series_option('dot_radius')
+    interval = _series_option('interval', int)
+    delta = _series_option('delta', float)
+    del _series_option
+
+    @property
+    def label(self):
+        return self._label
+
+    @label.setter
+    def label(self, value):
+        self._label = str(value)
+        _add_command({"action": "graph_series_update", "id": self._id, "label": self._label,
+                      "legend": self._options['legend'] or bool(self._label)})
+
+    @property
+    def graph(self):
+        return self._graph
+
     def delete(self):
         _add_command({"action": "graph_series_delete", "id": self._id})
 
@@ -3135,7 +3721,7 @@ class ghbars(_GSeriesBase):
 
 
 # === 이벤트 시스템 (scene.bind, scene.mouse) ===
-class _MouseState:
+class _MouseState(_JsUndefined):
     """scene.mouse — 마우스 상태 폴링 객체. 최신 위치는 메인 스레드가 갱신."""
     def __init__(self, canvas_obj=None):
         self._canvas = canvas_obj
@@ -3198,10 +3784,18 @@ class _MouseState:
             return None
         return cam + ray * t
 
-    # 보조 키 상태 — VPyLab은 포인터 이벤트에서 보조 키를 읽지 않으므로 항상 False
-    alt = False
-    ctrl = False
-    shift = False
+    # 보조 키 상태 (GlowScript scene.mouse.alt·ctrl·shift) — 지금 눌린 키(keysdown)에서 읽는다
+    @property
+    def alt(self):
+        return 'alt' in keysdown()
+
+    @property
+    def ctrl(self):
+        return 'ctrl' in keysdown()
+
+    @property
+    def shift(self):
+        return 'shift' in keysdown()
 
 
 _mouse_singleton = _MouseState()
@@ -3223,12 +3817,22 @@ def _vpython_key(key):
 
 class _EventInfo:
     """on_click/on_mousedown 등에 전달되는 이벤트 객체"""
-    def __init__(self, name, pos=None, pick=None, key=None):
+    def __init__(self, name, pos=None, pick=None, key=None, shift=None, ctrl=None, alt=None):
         self.event = name
         self.pos = pos if pos is not None else vector(0, 0, 0)
         self.pick = pick
         self.raw_key = key
         self.key = _vpython_key(key)
+        # GlowScript 이벤트의 보조 키 — 마우스 이벤트는 그 순간의 값, 그 밖에는 지금 눌린 키에서 읽는다
+        held = None if None not in (shift, ctrl, alt) else set(keysdown())
+        self.shift = bool(shift) if shift is not None else 'shift' in held
+        self.ctrl = bool(ctrl) if ctrl is not None else 'ctrl' in held
+        self.alt = bool(alt) if alt is not None else 'alt' in held
+        self.which = 1 if name in ('mousedown', 'mouseup', 'click') else None
+        # GlowScript 마우스 이벤트: 왼쪽 버튼만 이벤트를 만들므로 press/release는 'left' 또는 None
+        self.press = 'left' if name == 'mousedown' else None
+        self.release = 'left' if name in ('mouseup', 'click') else None
+        self.type = name
 
 
 # bind된 핸들러 저장: { event_name: [handler, ...] }
@@ -3264,10 +3868,11 @@ def _process_pending_events():
                 pos=vector(*pos) if pos else None,
                 pick=_picked_object(evt.get('pick'), evt.get('canvas_id', 'scene')),
                 key=evt.get('key'),
+                shift=evt.get('shift'), ctrl=evt.get('ctrl'), alt=evt.get('alt'),
             )
             if 'clientX' in evt:
-                info.clientX = evt['clientX']
-                info.clientY = evt['clientY']
+                info.clientX = info.pageX = evt['clientX']
+                info.clientY = info.pageY = evt['clientY']
             info.canvas = _canvases.get(evt.get('canvas_id', 'scene'), scene)
             # VPython 위젯 콜백에는 해당 위젯을 전달한다(.selected/.index/.checked 포함).
             widget = _widget_instances.get(widget_id)
@@ -3348,7 +3953,7 @@ def _anchor_canvas(pos):
     return None
 
 
-class _Widget:
+class _Widget(_JsUndefined):
     _kind = 'widget'
 
     def __init__(self, **kwargs):
@@ -3401,6 +4006,24 @@ class _Widget:
     def delete(self):
         _add_command({"action": "widget_delete", "id": self._id})
 
+    @property
+    def visible(self):
+        return self._visible
+
+    @visible.setter
+    def visible(self, v):
+        self._visible = bool(v)
+        _add_command({"action": "widget_update", "id": self._id, "visible": self._visible})
+
+    @property
+    def text(self):
+        return getattr(self, '_text', '')
+
+    @text.setter
+    def text(self, v):
+        self._text = str(v)
+        _add_command({"action": "widget_update", "id": self._id, "text": self._text})
+
 
 class slider(_Widget):
     _kind = 'slider'
@@ -3418,14 +4041,56 @@ class slider(_Widget):
             "value": self._value, "length": self._length, "text": self._text,
         })
 
+    def _setting_property(name, cast):
+        def getter(self):
+            return getattr(self, '_' + name)
+
+        def setter(self, value):
+            setattr(self, '_' + name, cast(value))
+            _add_command({"action": "widget_update", "id": self._id, name: getattr(self, '_' + name)})
+        return property(getter, setter)
+
+    # GlowScript: 만든 뒤에도 min·max·step·length를 바꿀 수 있다
+    min = _setting_property('min', float)
+    max = _setting_property('max', float)
+    step = _setting_property('step', float)
+    length = _setting_property('length', int)
+    del _setting_property
+
 
 class button(_Widget):
     _kind = 'button'
 
     def __init__(self, text='Button', **kwargs):
         self._text = str(text)
+        # GlowScript button(color=글자색, background=바탕색), textcolor는 color의 옛 이름
+        self._color = _coerce_vector(kwargs.pop('color', kwargs.pop('textcolor', None)), None)
+        self._background = _coerce_vector(kwargs.pop('background', None), None)
         super().__init__(**kwargs)
-        self._emit_create({"text": self._text})
+        self._emit_create({"text": self._text,
+                           "color": self._color.to_list() if self._color else None,
+                           "background": self._background.to_list() if self._background else None})
+
+    @property
+    def color(self):
+        return self._color
+
+    @color.setter
+    def color(self, v):
+        self._color = _coerce_vector(v, None)
+        _add_command({"action": "widget_update", "id": self._id, "color": self._color.to_list() if self._color else None})
+
+    textcolor = color
+
+    @property
+    def background(self):
+        return self._background
+
+    @background.setter
+    def background(self, v):
+        self._background = _coerce_vector(v, None)
+        _add_command({"action": "widget_update", "id": self._id,
+                      "background": self._background.to_list() if self._background else None})
 
     @property
     def text(self):
@@ -3463,11 +4128,29 @@ class radio(_Widget):
         self._name = str(name)
         self._radio_value = value
         self._checked = bool(checked)
-        super().__init__(value=value if checked else None, **kwargs)
+        super().__init__(value=(value if value is not None else self._text) if checked else None, **kwargs)
         self._emit_create({
             "text": self._text, "name": self._name,
             "radio_value": self._radio_value, "checked": self._checked,
         })
+
+    def _own_value(self):
+        return self._radio_value if self._radio_value is not None else self._text
+
+    @property
+    def checked(self):
+        """선택되었는지 (GlowScript와 같음). 화면에서 누르면 바뀌고, 같은 이름의 다른 라디오를 누르면 꺼진다."""
+        return self.value is not None and self.value == self._own_value()
+
+    @checked.setter
+    def checked(self, v):
+        self._checked = bool(v)
+        _widget_values[self._id] = self._own_value() if self._checked else None
+        if self._checked:
+            for other in list(_widget_instances.values()):
+                if other is not self and isinstance(other, radio) and other._name == self._name:
+                    _widget_values[other._id] = None
+        _add_command({"action": "widget_update", "id": self._id, "checked": self._checked})
 
 
 class menu(_Widget):
@@ -3504,8 +4187,21 @@ class menu(_Widget):
 
 
 class winput(_Widget):
-    """텍스트/숫자 입력 — Enter 키 또는 blur 시 bind 호출"""
+    """텍스트/숫자 입력 — Enter 키 또는 blur 시 bind 호출.
+    GlowScript처럼 bind 없이 쓰면 x = winput(prompt='질문') 이 입력을 기다렸다가 값을 돌려준다
+    (type='numeric'이면 숫자, 'string'이면 글자). 변환기가 await를 붙인다."""
     _kind = 'winput'
+
+    def __new__(cls, prompt='', type='numeric', **kwargs):
+        if kwargs.get('bind') is None:
+            return _winput_prompt(str(prompt), str(type))
+        return super().__new__(cls)
+
+    def __await__(self):
+        # bind가 있는 winput은 위젯 그대로다 (변환기가 붙인 await는 곧바로 끝난다)
+        if False:
+            yield
+        return self
 
     def __init__(self, prompt='', type='numeric', **kwargs):
         self._prompt = str(prompt)
@@ -3533,6 +4229,19 @@ class winput(_Widget):
             return float(t)
         except ValueError:
             return None
+
+
+async def _winput_prompt(prompt, kind):
+    """bind 없는 winput(): 입력 칸을 띄우고 기다린다. 숫자로 읽을 수 없으면 다시 묻는다(GlowScript와 같음)."""
+    while True:
+        answer = await input(prompt)
+        if kind != 'numeric':
+            return answer
+        try:
+            value = float(answer)
+            return int(value) if value.is_integer() and 'e' not in answer.lower() and '.' not in answer else value
+        except ValueError:
+            prompt = '숫자를 입력하세요. ' + (prompt or '')
 
 
 # === scene 객체 (카메라/배경 제어) ===
@@ -3630,7 +4339,7 @@ class _Camera:
         self._scene._add_command({"action": "scene", "property": "camera_follow", "value": obj_id})
 
 
-class _Scene(_VectorOwner):
+class _Scene(_VectorOwner, _JsUndefined):
     """씬 전역 제어 — VPython의 scene과 유사
     scene.background = color.black
     scene.range = 5         # 화면 짧은 변 방향으로 보이는 범위의 절반 (GlowScript와 같음)
@@ -4041,6 +4750,40 @@ class _Scene(_VectorOwner):
         for n in names:
             _unbind(_scene_event_key(self._id, n), handler)
 
+    def trigger(self, event_name, data=None):
+        """GlowScript scene.trigger(type, data) — 그 이름으로 bind한 함수를 지금 부른다.
+        함수가 받는 이벤트 객체의 .type은 이름, .event는 data, .canvas는 이 캔버스다."""
+        info = _EventInfo(event_name)
+        info.type = event_name
+        info.event = data
+        info.canvas = self
+        import inspect as _inspect
+        for h in list(_event_handlers.get(_scene_event_key(self._id, event_name), [])):
+            try:
+                _inspect.signature(h).bind(info)
+                result = h(info)
+            except TypeError:
+                result = h()
+            if asyncio.iscoroutine(result):
+                _spawn_task(result, 'event handler')
+
+    @property
+    def axis(self):
+        """GlowScript canvas.axis — forward와 같은 뜻(카메라가 보는 방향)"""
+        return self.forward
+
+    @axis.setter
+    def axis(self, value):
+        self.forward = value
+
+    def capture(self, filename='', include_overlay=True):
+        """GlowScript scene.capture(filename) — 지금 3D 화면을 PNG 파일로 내려받는다(라벨 포함)."""
+        name = str(filename or 'capture')
+        if not name.lower().endswith('.png'):
+            name += '.png'
+        self._add_command({"action": "capture", "filename": name, "include_overlay": bool(include_overlay)})
+        _send_commands()
+
     async def waitfor(self, event_names):
         """이벤트가 올 때까지 기다렸다가 이벤트 객체를 돌려준다 (GlowScript scene.waitfor).
         ev = scene.waitfor('click')            # ev.pos, ev.pick
@@ -4102,7 +4845,7 @@ _selected_canvas = scene
 _canvas_calls = 0
 
 
-def canvas(**kwargs):
+def _make_canvas(**kwargs):
     """독립된 객체·카메라·입력·오버레이를 가진 VPython 캔버스."""
     global _canvas_calls, _selected_canvas
     _canvas_calls += 1
@@ -4110,12 +4853,37 @@ def canvas(**kwargs):
     _canvases[result._id] = result
     _selected_canvas = result
     _add_command({'action': 'canvas_create', 'canvas_id': result._id})
+    if _glowscript_defaults and 'background' not in kwargs:
+        result.background = color.black   # GlowScript 캔버스의 기본 배경
     for key, value in kwargs.items():
+        if key in ('aria_label', 'caption_aria_live', 'title_aria_live'):
+            object.__setattr__(result, key, value)   # 화면 읽기 프로그램용 설명 — 값만 기억한다
+            continue
         setattr(result, key, value)
     return result
 
 
-canvas.get_selected = lambda: _selected_canvas
+class _CanvasFactory:
+    """canvas(...)로 새 캔버스를 만든다. GlowScript처럼 canvas.selected · canvas.get_selected() · canvas.all도 있다."""
+
+    def __call__(self, **kwargs):
+        return _make_canvas(**kwargs)
+
+    @property
+    def selected(self):
+        return _selected_canvas if _selected_canvas is not None else scene
+
+    def get_selected(self):
+        return _selected_canvas
+
+    # GlowScript lib/glow/canvas.js에서도 canvas.all은 늘 빈 리스트다
+    all = []
+
+    def __repr__(self):
+        return '<canvas>'
+
+
+canvas = _CanvasFactory()
 
 
 # === attach_arrow — 객체의 벡터 속성을 따라다니는 화살표 ===
@@ -4134,6 +4902,10 @@ class attach_arrow:
         self._active = True
         self._last = None
         kwargs = {'pos': obj.pos, 'axis': self._axis()}
+        if shaftwidth is None and _glowscript_defaults:
+            # GlowScript attach_arrow: 화살대 굵기 기본값은 물체 크기(size.y)의 절반
+            size = getattr(obj, 'size', None)
+            shaftwidth = 0.5 * size.y if isinstance(size, vector) else None
         if shaftwidth is not None:
             kwargs['shaftwidth'] = shaftwidth
         kwargs['color'] = color if color is not None else obj.color
@@ -4241,7 +5013,7 @@ def attach_trail(obj, color=None, radius=0, retain=-1, type='curve', pps=0, inte
     attach_trail(ball, color=color.green, retain=100)   # 객체가 움직일 때마다 점을 남긴다
     attach_trail(lambda: ball.pos + vector(0, 1, 0))     # 함수 값이 궤적이 된다 (rate()마다 한 점)
     type='points'면 점 궤적, pps=k면 초당 k점까지만, interval=n이면 n번 움직일 때마다 한 점."""
-    if hasattr(obj, 'attach_trail'):
+    if hasattr(obj.__class__, 'attach_trail'):   # 매개변수 type이 내장 type()을 가린다
         return obj.attach_trail(color=color, retain=retain, type=type, pps=pps, radius=radius, interval=interval)
     if callable(obj):
         return _FunctionTrail(obj, color=color, radius=radius, retain=retain, type=type, pps=pps, interval=interval)
@@ -5440,6 +6212,15 @@ class path_object(object):
                       roundness=roundness, invert=invert, scale=scale, xscale=xscale, yscale=yscale)
             return convert(pos=pos, up=up, points=c)
 
+    def octagon(self, pos=vec(0,0,0), np=8, length=6, rotate=0.0, thickness=None,
+                      roundness=0.0, invert=False, scale=1.0, xscale=1.0, yscale=1.0, up=vec(0,1,0)):
+            # GlowScript paths.octagon (lib/glow/shapespaths.js)
+            if thickness is not None:
+                raise AttributeError("Thickness is not allowed in an octagonal path")
+            c = shapes.ngon(np=np, length=length, rotate=rotate + pi/8, thickness=0,
+                      roundness=roundness, invert=invert, scale=scale, xscale=xscale, yscale=yscale)
+            return convert(pos=pos, up=up, points=c)
+
     def star(self, pos=vec(0,0,0), radius=3, n=5, iradius=None, rotate=0.0, thickness=None,
                       roundness=0.0, invert=False, scale=1.0, xscale=1.0, yscale=1.0, up=vec(0,1,0)):
             if thickness is not None:
@@ -6239,6 +7020,117 @@ async def input(prompt=''):
     return value
 
 
+# GlowScript print_anchor — 출력 창 위치. VPyLab 위젯은 캔버스 옆 위젯 칸에 놓이므로 caption_anchor와 같이 쓴다
+print_anchor = [0, 2]
+
+# === GlowScript 호환: 옛 이름·버전·파일·출력 ===
+display = canvas                      # 고전 VPython 이름 (GlowScript에서도 canvas와 같다)
+gdisplay = vp_graph = graph           # 고전 이름 (GlowScript lib/glow/graph.js)
+version = ['3.2', 'glowscript']       # GlowScript가 프로그램 안에 만들어 두는 값
+
+
+def glowVersion():
+    """GlowScript 버전 글자 — VPyLab에서 돌고 있다는 것도 함께 알린다"""
+    return 'Web VPython 3.2 (VPyLab)'
+
+
+def update():
+    """GlowScript update() — 지금까지 바꾼 것을 화면에 보낸다(기다리지 않는다)."""
+    _send_commands()
+
+
+def series(type='lines', **kwargs):
+    """GlowScript의 옛 그래프 시리즈 series(type='lines'|'scatter'|'bar', ...)"""
+    kinds = {'lines': gcurve, 'line': gcurve, 'scatter': gdots, 'bar': gvbars}
+    if kwargs.pop('horizontal', False) and type == 'bar':
+        return ghbars(**kwargs)
+    if type not in kinds:
+        raise ValueError(f"series(type=...)에는 'lines', 'scatter', 'bar'만 쓸 수 있습니다 (받은 값: {type!r})")
+    return kinds[type](**kwargs)
+
+
+def ghistogram(*args, **kwargs):
+    """GlowScript에서도 쓸 수 없는 이름이다 (같은 오류를 낸다)"""
+    raise NotImplementedError("ghistogram is not currently implemented in GlowScript.")
+
+
+def set_crosshairs_disabled(value=True):
+    """GlowScript 빠른 그래프의 십자선을 끈다. VPyLab 그래프에는 십자선이 없으므로 할 일이 없다."""
+    return None
+
+
+def get_library(url):
+    """GlowScript get_library는 JavaScript 파일을 웹에서 불러온다. 파이썬으로 도는 VPyLab에서는
+    JavaScript 라이브러리를 쓸 수 없고, 학생 코드가 인터넷에 접속하지 못하게 막아 두었다."""
+    raise RuntimeError("get_library()는 GlowScript에서 JavaScript 라이브러리를 불러오는 기능이라 VPyLab(파이썬)에서는 쓸 수 없습니다. "
+                       "파이썬 패키지는 import로 불러오세요(예: import numpy).")
+
+
+def download(filename, data):
+    """GlowScript download(filename, data) — 글자 데이터를 파일로 내려받게 한다."""
+    if not isinstance(filename, str) or not isinstance(data, str):
+        raise TypeError("download(filename, data)의 두 값은 모두 글자(str)여야 합니다")
+    _add_command({"action": "download", "filename": filename, "data": data})
+    _send_commands()
+
+
+class _LocalFile:
+    """read_local_file()이 돌려주는 값 — name, text, size, type, date (GlowScript와 같은 이름)"""
+
+    def __init__(self, data):
+        self.name = data.get('name', '')
+        self.text = data.get('text', '')
+        self.size = data.get('size', 0)
+        self.type = data.get('type', '')
+        self.date = data.get('date', '')
+
+    def __repr__(self):
+        return f"<file {self.name!r} {self.size} bytes>"
+
+
+async def read_local_file(place=None):
+    """GlowScript read_local_file() — 화면에 파일 고르기 칸을 띄우고, 고른 파일의 글자를 돌려준다."""
+    request_id = _new_id()
+    _add_command({"action": "input_request", "id": request_id, "prompt": "", "kind": "file"})
+    _send_commands()
+    try:
+        ticks = 0
+        while True:
+            _raise_if_stopped()
+            _raise_task_error()
+            raw = js._getInputValue(request_id)
+            if raw is not None:
+                data = json.loads(str(raw))
+                if data.get('cancelled'):
+                    raise EOFError("파일 고르기가 취소되었습니다")
+                return _LocalFile(json.loads(data.get('value') or '{}'))
+            if _event_handlers:
+                _process_pending_events()
+            if ticks % 10 == 0:
+                _heartbeat()
+            ticks += 1
+            await asyncio.sleep(0.05)
+    finally:
+        _add_command({"action": "widget_delete", "id": request_id})
+        _send_commands()
+
+
+class _Console:
+    """GlowScript 문서에 있는 console.log() — VPyLab에서는 출력 창에 쓴다"""
+
+    @staticmethod
+    def log(*args):
+        print(*args)
+
+
+console = _Console()
+
+
+def alert(message=''):
+    """GlowScript 문서에 있는 alert() — VPyLab에서는 출력 창에 눈에 띄게 쓴다(대화 상자는 띄우지 않는다)"""
+    print(f"⚠️ {message}")
+
+
 # === 학생 코드 실행기 ===
 def _new_student_namespace():
     """실행마다 새로 만드는 학생 전역. API의 공개 이름(밑줄로 시작하지 않는 이름)을 미리 넣어
@@ -6271,13 +7163,25 @@ async def _vpylab_run(source, filename='<student>', namespace=None):
     import inspect
     transform = globals()['_vpylab_transform']
     code, warnings = transform.compile_student_code(source, filename)
+    # 'Web VPython 3.2' 같은 표식으로 시작하는 GlowScript 코드는 GlowScript처럼 검은 배경에서 시작하고
+    # (학생이 scene.background를 정하면 그 값이 이긴다), label·arrow·ring의 기본 모양과 마우스 위치 규칙도 GlowScript를 따른다.
+    # 표식이 없는 코드는 VPyLab 기본 모양 그대로다. 조명은 둘 다 VPyLab 기본값을 쓴다.
+    global _glowscript_defaults
+    _glowscript_defaults = transform.strip_glowscript_header(source)[1]
+    if _glowscript_defaults:
+        scene.background = color.black
+        # 마우스 위치도 GlowScript 규칙(scene.center를 지나는 화면 평면)으로 잰다
+        _add_command({"action": "scene", "property": "mouse_plane", "value": "screen"})
     for text in warnings:
         js.postMessage(json.dumps({"type": "warning", "runId": _current_run_id(), "text": text}))
     scope = _new_student_namespace() if namespace is None else namespace
     # 실행마다 필요한 함수만 담은 얇은 객체를 넣는다 (학생이 바꿔도 다음 실행에 남지 않는다)
     import types as _types
     scope[transform.RUNTIME_NAME] = _types.SimpleNamespace(maybe_await=transform.maybe_await,
-        sleep_dispatch=transform.make_sleep_dispatch(_standard_wait))
+        sleep_dispatch=transform.make_sleep_dispatch(_standard_wait),
+        # GlowScript 코드 호환 (student-code-transform.py가 조건 안의 대입·글자 잇기에 쓴다)
+        js_truthy=transform.js_truthy, assign_attr=transform.assign_attr, assign_item=transform.assign_item,
+        gs_add=transform.gs_add)
     try:
         result = eval(code, scope)
         if inspect.iscoroutine(result):
@@ -6306,9 +7210,10 @@ async def _vpylab_reset_runtime():
 
 def _reset_runtime_state():
     """새 코드 실행 전 Python 측 런타임 상태를 정리"""
-    global _command_buffer, _object_counter
+    global _command_buffer, _object_counter, _glowscript_defaults
     _command_buffer = []
     _object_counter = 0
+    _glowscript_defaults = False
     _music_deadlines.clear()
     _active_graphs.clear()
     _event_handlers.clear()

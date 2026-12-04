@@ -44,7 +44,9 @@ export function attachPointerInput(element, { canvasId, locate, isEventBound, po
   };
   const send = (name, hit) => postEvent({ canvas_id: canvasId, name, ...hit });
   const updateMouse = (event) => {
-    const hit = { ...locate(event), clientX: event.clientX, clientY: event.clientY };
+    // GlowScript 이벤트처럼 보조 키(shift·ctrl·alt) 상태를 함께 보냅니다.
+    const hit = { ...locate(event), clientX: event.clientX, clientY: event.clientY,
+      shift: !!event.shiftKey, ctrl: !!event.ctrlKey, alt: !!event.altKey };
     if (hit.pos) {
       postMouseState(hit.pos, hit.pick, canvasId);
     }
@@ -117,6 +119,16 @@ export function attachPointerInput(element, { canvasId, locate, isEventBound, po
     }
     if (bound('mousemove')) send('mousemove', hit);
   };
+  // GlowScript의 mouseenter·mouseleave: 포인터가 3D 화면에 들어오고 나갈 때
+  const onPointerEnter = (event) => { if (isPrimary(event) && bound('mouseenter')) send('mouseenter', updateMouse(event)); };
+  const onPointerLeave = (event) => { if (isPrimary(event) && bound('mouseleave')) send('mouseleave', updateMouse(event)); };
+  // GlowScript의 resize: 3D 화면 크기가 바뀔 때(처음 한 번은 보내지 않습니다)
+  let resizeSeen = false;
+  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+    if (!resizeSeen) { resizeSeen = true; return; }
+    if (bound('resize')) postEvent({ canvas_id: canvasId, name: 'resize' });
+  }) : null;
+  resizeObserver?.observe(element);
   const onDblClick = (event) => {
     if ((event.pointerType || lastPointerType) === 'touch') return;
     if (!canFit()) return;
@@ -129,7 +141,12 @@ export function attachPointerInput(element, { canvasId, locate, isEventBound, po
   element.addEventListener('pointercancel', onPointerCancel);
   element.addEventListener('pointermove', onPointerMove);
   element.addEventListener('dblclick', onDblClick);
+  element.addEventListener('pointerenter', onPointerEnter);
+  element.addEventListener('pointerleave', onPointerLeave);
   return () => {
+    resizeObserver?.disconnect();
+    element.removeEventListener('pointerenter', onPointerEnter);
+    element.removeEventListener('pointerleave', onPointerLeave);
     element.removeEventListener('wheel', onWheel);
     element.removeEventListener('pointerdown', onPointerDown);
     element.removeEventListener('pointerup', onPointerUp);

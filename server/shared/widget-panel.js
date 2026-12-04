@@ -1,3 +1,7 @@
+function cssRgb(rgb) {
+  return `rgb(${rgb.map((v) => Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 255)).join(', ')})`;
+}
+
 export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
   // 위젯 패널 DOM 컨테이너
   let panelEl = null;
@@ -83,6 +87,9 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
         inputEl = document.createElement('button');
         inputEl.type = 'button';
         inputEl.textContent = String(cmd.text ?? 'Button');
+        // GlowScript button(color=글자색, background=바탕색)
+        if (Array.isArray(cmd.color)) inputEl.style.color = cssRgb(cmd.color);
+        if (Array.isArray(cmd.background)) inputEl.style.background = cssRgb(cmd.background);
         inputEl.addEventListener('click', () => {
           postEvent({ name: 'widget', widget: cmd.id });
         });
@@ -125,6 +132,13 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
             const v = cmd.radio_value ?? cmd.text;
             widgetRegistry.get(cmd.id).value = v;
             postWidgetValue(cmd.id, v);
+            // 같은 이름의 다른 라디오는 꺼진다 — Python의 .checked가 화면과 같도록 값도 비운다
+            for (const [otherId, other] of widgetRegistry) {
+              if (otherId !== cmd.id && other.kind === 'radio' && other.input?.name === inputEl.name && other.value != null) {
+                other.value = null;
+                postWidgetValue(otherId, null);
+              }
+            }
             postEvent({ name: 'widget', widget: cmd.id, value: v });
           }
         });
@@ -197,6 +211,7 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
    * 한 번 답하면 입력창을 잠그고, Python 쪽이 widget_delete로 지운다.
    */
   function createInputPrompt(cmd) {
+    if (cmd.kind === 'file') return createFilePrompt(cmd);
     const panel = ensurePanel(cmd.canvas_id);
     const wrap = document.createElement('div');
     wrap.dataset.widgetId = cmd.id;
@@ -240,6 +255,35 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
   }
 
   /**
+   * GlowScript read_local_file() — 파일 고르기 칸. 고른 파일의 이름·글자·크기·종류·날짜를 Python에 돌려준다.
+   */
+  function createFilePrompt(cmd) {
+    const panel = ensurePanel(cmd.canvas_id);
+    const wrap = document.createElement('div');
+    wrap.dataset.widgetId = cmd.id;
+    wrap.dataset.vpylabInput = '';
+    wrap.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const inputEl = document.createElement('input');
+    inputEl.type = 'file';
+    inputEl.setAttribute('aria-label', document.documentElement.lang.startsWith('en') ? 'Choose a file' : '파일 고르기');
+    inputEl.addEventListener('change', () => {
+      const file = inputEl.files?.[0];
+      if (!file) return;
+      inputEl.disabled = true;
+      const reader = new FileReader();
+      reader.onload = () => postInputValue(cmd.id, JSON.stringify({
+        name: file.name, text: String(reader.result ?? ''), size: file.size, type: file.type,
+        date: file.lastModified ? new Date(file.lastModified).toString() : '',
+      }));
+      reader.onerror = () => postInputValue(cmd.id, JSON.stringify({ name: file.name, text: '', size: file.size, type: file.type, date: '' }));
+      reader.readAsText(file);
+    });
+    wrap.appendChild(inputEl);
+    panel.appendChild(wrap);
+    widgetRegistry.set(cmd.id, { canvasId: cmd.canvas_id || 'scene', el: wrap, input: inputEl, kind: 'input', value: null });
+  }
+
+  /**
    * scene.pause() 안내 — 클릭을 기다리는 동안 보여 주고, Python 쪽이 widget_delete로 지운다.
    */
   function createPauseNotice(cmd) {
@@ -273,6 +317,29 @@ export function createWidgetPanel(postEvent, postWidgetValue, postInputValue) {
     }
     if (cmd.text !== undefined && w.kind === 'button') {
       w.input.textContent = String(cmd.text);
+    } else if (cmd.text !== undefined && ['checkbox', 'radio', 'slider'].includes(w.kind)) {
+      // 체크박스·라디오·슬라이더 옆 글자 (GlowScript: .text를 바꿀 수 있다)
+      let label = w.el.querySelector('label');
+      if (!label && w.kind === 'slider') {
+        label = document.createElement('label');
+        label.htmlFor = 'vp_slider_' + cmd.id;
+        label.className = 'vp-slider-label';
+        w.el.insertBefore(label, w.el.firstChild);
+      }
+      if (label) label.textContent = String(cmd.text);
+    }
+    if (w.kind === 'slider' && w.input) {
+      for (const key of ['min', 'max', 'step']) {
+        if (cmd[key] !== undefined) w.input[key] = String(cmd[key]);
+      }
+      if (cmd.length !== undefined) w.input.style.width = `${cmd.length}px`;
+    }
+    if (cmd.checked !== undefined && w.kind === 'radio' && w.input) {
+      w.input.checked = Boolean(cmd.checked);
+    }
+    if (w.kind === 'button' && w.input) {
+      if ('color' in cmd) w.input.style.color = Array.isArray(cmd.color) ? cssRgb(cmd.color) : '';
+      if ('background' in cmd) w.input.style.background = Array.isArray(cmd.background) ? cssRgb(cmd.background) : '';
     }
     if (cmd.disabled !== undefined && w.input) {
       w.input.disabled = Boolean(cmd.disabled);

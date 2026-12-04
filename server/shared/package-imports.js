@@ -28,7 +28,7 @@ export function createPackageImportTools() {
     'unittest', 'doctest', 'platform', 'urllib', 'http', 'email', 'graphlib', 'zoneinfo',
     'builtins', '__future__',
     // VPython·Pyodide 내장 모듈은 제외
-    'vpython', 'js', 'pyodide', 'pyodide_js', 'micropip',
+    'vpython', 'visual', 'vis', 'js', 'pyodide', 'pyodide_js', 'micropip',
   ]);
 
   // import 이름 → 설치(배포) 이름. 같은 이름이면 적지 않아도 됩니다.

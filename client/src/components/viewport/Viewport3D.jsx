@@ -7,7 +7,7 @@ import { releaseSurfaceImages } from '../../engine/texture-system';
 import { createRenderGate } from '../../engine/render-gate';
 import AudioNoteIndicator from './AudioNoteIndicator';
 import { postCameraState, postEvent, postMouseState, postPressedKeys } from '../../engine/pyodide-singleton';
-import { isEventBound, updateBillboards, registerCanvasScene } from '../../engine/vpython-bridge';
+import { isEventBound, updateBillboards, registerCanvasScene, mouseUsesScreenPlane } from '../../engine/vpython-bridge';
 import { attachPointerInput } from './pointer-input';
 import useFullscreen from '../../hooks/useFullscreen';
 import { useOptionalI18n } from '../../i18n/useI18n';
@@ -80,6 +80,7 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
       };
     }
     scene.background = new THREE.Color(THEME_BG[theme] || 0xf7f8fa);
+    scene._themeBackground = scene.background.clone();   // 새 실행마다 이 색으로 되돌린다 (clearScene)
 
     // 카메라 — 기본 거리를 8로 줄여 가까이에서 시작
     const camera = new THREE.PerspectiveCamera(60, (width / height) || 1, 0.1, 1000);
@@ -129,6 +130,9 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
     const raycaster = new THREE.Raycaster();
     const ndc = new THREE.Vector2();      // -1..1 NDC 좌표
     const groundPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0); // z=0 평면
+    // GlowScript 코드는 scene.mouse.pos를 scene.center를 지나고 화면과 나란한 평면 위의 점으로 잰다
+    const screenPlane = new THREE.Plane();
+    const viewDirection = new THREE.Vector3();
     const intersection = new THREE.Vector3();
 
     function computePosFromEvent(e) {
@@ -148,16 +152,20 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
       let pick = null;
       let pos = null;
       if (hits.length > 0) {
-        pos = [hits[0].point.x, hits[0].point.y, hits[0].point.z];
         // 픽 객체의 vpId 찾기 (parent를 따라 올라감)
         let o = hits[0].object;
         while (o && !o.userData?.vpId) o = o.parent;
         pick = o?.userData?.vpId || null;
-      } else {
-        // 2) 객체가 없으면 z=0 평면과의 교점
-        if (raycaster.ray.intersectPlane(groundPlane, intersection)) {
-          pos = [intersection.x, intersection.y, intersection.z];
-        }
+      }
+      if (mouseUsesScreenPlane()) {
+        camera.getWorldDirection(viewDirection);
+        screenPlane.setFromNormalAndCoplanarPoint(viewDirection, controls.target);
+        if (raycaster.ray.intersectPlane(screenPlane, intersection)) pos = [intersection.x, intersection.y, intersection.z];
+      } else if (hits.length > 0) {
+        // VPyLab 규칙: 물체 위면 그 표면의 점, 아니면 z=0 평면과의 교점
+        pos = [hits[0].point.x, hits[0].point.y, hits[0].point.z];
+      } else if (raycaster.ray.intersectPlane(groundPlane, intersection)) {
+        pos = [intersection.x, intersection.y, intersection.z];
       }
       return { pos, pick };
     }
@@ -359,6 +367,7 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
   useEffect(() => {
     if (sceneRef?.current) {
       sceneRef.current.background = new THREE.Color(THEME_BG[theme] || 0xf7f8fa);
+      sceneRef.current._themeBackground = sceneRef.current.background.clone();
       sceneRef.current._requestRender?.();
     }
   }, [theme, sceneRef]);

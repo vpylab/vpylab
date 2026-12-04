@@ -1,3 +1,5 @@
+> 최신: [GlowScript 코드 호환 (2026-12-03)](GLOWSCRIPT_COMPAT_2026-12-03.md) — 첫 줄 표식, GlowScript 문법 허용, 도형 크기·label·그래프·텍스처, 내려받은 HTML이 편집기와 같은 엔진.
+
 # VPyLab 호환성 분석과 개선
 
 > 최신 후속 검토: [도형 AI·compound·카메라·학습 이동 보고서](SHAPE_CAMERA_UX_REVIEW_2026-11-07.md). 이 문서의 이전 검증 수치와 구별해 보세요.

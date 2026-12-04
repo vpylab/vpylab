@@ -9,7 +9,8 @@ const run = code => runPythonJobs([{ id: 'graph', label: 'check', code: `from vp
 describe.skipIf(!hasPython())('VPython 그래프 호출·값·실제 Canvas 명령 호환', () => {
   let context;
   beforeEach(() => {
-    context = Object.fromEntries(['scale', 'clearRect', 'fillRect', 'strokeRect', 'beginPath', 'moveTo', 'lineTo', 'stroke', 'fillText', 'arc', 'fill'].map(name => [name, vi.fn()]));
+    context = Object.fromEntries(['scale', 'clearRect', 'fillRect', 'strokeRect', 'beginPath', 'moveTo', 'lineTo', 'stroke', 'fillText', 'arc', 'fill', 'save', 'restore', 'rect', 'clip'].map(name => [name, vi.fn()]));
+    context.measureText = vi.fn(text => ({ width: String(text).length * 6 }));
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
   });
   afterEach(() => { clearGraphs2D(); vi.restoreAllMocks(); });

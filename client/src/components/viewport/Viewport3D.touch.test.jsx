@@ -48,6 +48,7 @@ vi.mock('../../engine/vpython-bridge', () => ({
   isEventBound: name => bridge.bound.has(name),
   updateBillboards: vi.fn(),
   registerCanvasScene: vi.fn(),
+  mouseUsesScreenPlane: () => false,   // VPyLab 규칙(물체 표면, 없으면 z=0 평면)
 }));
 vi.mock('./AudioNoteIndicator', () => ({ default: () => null }));
 
