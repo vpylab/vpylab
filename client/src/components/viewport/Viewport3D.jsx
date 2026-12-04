@@ -7,7 +7,7 @@ import { releaseSurfaceImages } from '../../engine/texture-system';
 import { createRenderGate } from '../../engine/render-gate';
 import AudioNoteIndicator from './AudioNoteIndicator';
 import { postCameraState, postEvent, postMouseState, postPressedKeys } from '../../engine/pyodide-singleton';
-import { isEventBound, updateBillboards, registerCanvasScene, mouseUsesScreenPlane } from '../../engine/vpython-bridge';
+import { isEventBound, updateBillboards, registerCanvasScene, mouseUsesScreenPlane, refreshDefaultLabels } from '../../engine/vpython-bridge';
 import { attachPointerInput } from './pointer-input';
 import useFullscreen from '../../hooks/useFullscreen';
 import { useOptionalI18n } from '../../i18n/useI18n';
@@ -368,6 +368,7 @@ export default function Viewport3D({ sceneRef, onSceneReady, initialCameraPositi
     if (sceneRef?.current) {
       sceneRef.current.background = new THREE.Color(THEME_BG[theme] || 0xf7f8fa);
       sceneRef.current._themeBackground = sceneRef.current.background.clone();
+      refreshDefaultLabels(sceneRef.current);   // 글자색을 정하지 않은 라벨은 새 배경에서 읽히는 색으로
       sceneRef.current._requestRender?.();
     }
   }, [theme, sceneRef]);

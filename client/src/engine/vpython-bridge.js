@@ -584,6 +584,23 @@ function sceneBackgroundRgb(scene) {
   return bg && typeof bg.r === 'number' ? [bg.r, bg.g, bg.b] : [0, 0, 0];
 }
 
+/** 글자색을 정하지 않은 라벨: 뒤 배경이 밝으면 검정, 어두우면 흰색 (GlowScript label과 같은 규칙) */
+function readableTextRgb(bgRgb) {
+  const luminance = 0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2];
+  return luminance > 0.5 ? [0, 0, 0] : [1, 1, 1];
+}
+
+/** 캔버스 배경에 따라 모양이 달라지는 라벨인가 (GlowScript 라벨, 또는 글자색을 정하지 않은 라벨) */
+function labelFollowsBackground(spec) {
+  return Boolean(spec.glow) || !Array.isArray(spec.color);
+}
+
+/** 텍스처를 다시 만들지 판단하는 키: 라벨 옵션 + (배경을 따르는 라벨이면) 캔버스 배경색 */
+function labelTextureKey(spec, scene) {
+  return JSON.stringify(LABEL_KEYS_FOR_CREATE.map((name) => spec[name]))
+    + (labelFollowsBackground(spec) ? sceneBackgroundRgb(scene).join(',') : '');
+}
+
 /**
  * GlowScript label (lib/glow/primitives.js label.__update)과 같은 배치로 그린다.
  * pos가 가리키는 점을 기준으로 xoffset·yoffset(화면 픽셀, 위쪽이 +)만큼 떨어진 곳에 상자를 두고 선으로 잇는다.
@@ -600,8 +617,7 @@ function drawGlowLabel(spec, sceneRgb, resolution) {
   const yoffset = asNumber(spec.yoffset, 0);
   const align = spec.align || 'center';
   const bgRgb = Array.isArray(spec.background) ? spec.background : sceneRgb;
-  const luminance = 0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2];
-  const textRgb = Array.isArray(spec.color) ? spec.color : (luminance > 0.5 ? [0, 0, 0] : [1, 1, 1]);
+  const textRgb = Array.isArray(spec.color) ? spec.color : readableTextRgb(bgRgb);
   const lineRgb = Array.isArray(spec.linecolor) ? spec.linecolor : textRgb;
   const linewidth = Math.max(0, asNumber(spec.linewidth, 1));
   const font = `${h}px ${labelFontFamily(spec.font)}`;
@@ -715,7 +731,9 @@ function createLabelSprite(cmd, scene) {
       ctx.lineWidth = cmd.border;
       ctx.strokeRect(0, 0, canvas.width, canvas.height);
     }
-    ctx.fillStyle = cssColor(cmd.color || [1, 1, 1]);
+    // 글자색을 정하지 않으면 뒤(라벨 배경, 없으면 캔버스 배경)가 밝을 때 검정, 어두울 때 흰색
+    const behind = Array.isArray(cmd.background) ? cmd.background : sceneBackgroundRgb(scene);
+    ctx.fillStyle = cssColor(Array.isArray(cmd.color) ? cmd.color : readableTextRgb(behind));
     ctx.font = font;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'center';
@@ -749,7 +767,7 @@ function createLabelSprite(cmd, scene) {
     labelPixelHeight: pixelHeight,
     labelViewport: new THREE.Vector2(),
   };
-  sprite.userData.labelKey = JSON.stringify(LABEL_KEYS_FOR_CREATE.map((name) => cmd[name])) + (cmd.glow ? sceneBackgroundRgb(scene).join(',') : '');
+  sprite.userData.labelKey = labelTextureKey(cmd, scene);
   sprite.onBeforeRender = sizeLabelForRenderer;
   sprite.frustumCulled = false;
   return sprite;
@@ -766,8 +784,7 @@ function updateLabelSprite(sprite, cmd, scene) {
   for (const key of LABEL_KEYS) if (cmd[key] !== undefined) merged[key] = cmd[key];
   if (Array.isArray(sprite.userData.pixelPos)) merged.pos = sprite.userData.pixelPos;
   // 같은 내용·같은 배경이면 텍스처를 다시 만들지 않는다 (rate 반복마다 같은 글자를 넣는 코드가 흔하다)
-  const background = sceneBackgroundRgb(scene).join(',');
-  const key = JSON.stringify(LABEL_KEYS.map((name) => merged[name])) + (merged.glow ? background : '');
+  const key = labelTextureKey(merged, scene);
   if (key === sprite.userData.labelKey) return;
   const fresh = createLabelSprite(merged, scene);
   fresh.userData.labelKey = key;
@@ -779,13 +796,14 @@ function updateLabelSprite(sprite, cmd, scene) {
   sprite.userData = { ...sprite.userData, ...fresh.userData };
 }
 
-/** 캔버스 배경이 바뀌면 배경·글자색을 정하지 않은 GlowScript 라벨을 다시 그린다. */
-function refreshDefaultLabels(scene) {
-  scene.traverse?.((child) => {
+/**
+ * 캔버스 배경이 바뀌면(scene.background 대입, 편집기 테마 전환) 배경을 따르는 라벨을 다시 그린다.
+ * 배경이 같으면 updateLabelSprite가 키를 보고 건너뛴다.
+ */
+export function refreshDefaultLabels(scene) {
+  scene?.traverse?.((child) => {
     const spec = child.userData?.labelSpec;
-    if (child.isSprite && spec?.glow && (!Array.isArray(spec.background) || !Array.isArray(spec.color))) {
-      updateLabelSprite(child, {}, scene);
-    }
+    if (child.isSprite && spec && labelFollowsBackground(spec)) updateLabelSprite(child, {}, scene);
   });
 }
 
